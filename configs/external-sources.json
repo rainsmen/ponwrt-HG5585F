@@ -1,0 +1,7 @@
+{
+  "footstrap": {
+    "url": "https://github.com/VizzleTF/luci-theme-footstrap.git",
+    "commit": "fa481c3ef698dad754fff26df00177ccb0795c92",
+    "tree_sha256": "ad3c95eb48936f7b23b2f09c661011b923beb572393a5bb7de9b10d34412684e"
+  }
+}

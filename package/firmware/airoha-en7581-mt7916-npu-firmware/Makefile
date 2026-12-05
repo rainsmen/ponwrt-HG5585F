@@ -18,6 +18,7 @@ define Package/airoha-en7581-mt7916-npu-firmware/description
 endef
 
 define Build/Compile
+	$(STAGING_DIR_HOST)/bin/python3 $(CURDIR)/patch_tdma_lock.py --verify --verify-data $(CURDIR)/files/en7581_MT7916_npu_data.bin
 endef
 
 define Package/airoha-en7581-mt7916-npu-firmware/install

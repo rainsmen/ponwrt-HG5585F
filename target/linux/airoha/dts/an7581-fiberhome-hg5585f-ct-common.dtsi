@@ -22,7 +22,7 @@
 };
 
 &gdm4 {
-	nvmem-cells = <&fiberhome_base_mac>;
+	nvmem-cells = <&fiberhome_base_mac 0>;
 	nvmem-cell-names = "mac-address";
 	status = "okay";
 	phy-handle = <&gpy211>;

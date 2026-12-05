@@ -1,0 +1,78 @@
+name: Build HG5585F CT and CU
+# Repository Actions are disabled. This is a manual-only recipe for later use.
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a prerelease after validation
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: hg5585f-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler dwarves flex gawk gettext git \
+            g++-multilib gcc-multilib gperf help2man intltool libelf-dev libglib2.0-dev libgmp3-dev \
+            libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev lld llvm ninja-build p7zip-full patch pkgconf python3 python3-docutils \
+            python3-ply python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig \
+            texinfo uglifyjs unzip wget xmlto xxd zlib1g-dev zstd
+      - uses: actions/cache@v4
+        with:
+          path: dl
+          key: hg5585f-downloads-${{ hashFiles('feeds.conf.default', 'configs/external-sources.json') }}
+      - name: Install locked feeds
+        run: |
+          ./scripts/feeds update -a
+          python3 scripts/check-hg5585f.py --feeds
+          ./scripts/feeds install -a
+          bash scripts/customize.sh
+      - name: Configure CT and CU only
+        run: |
+          ./scripts/kconfig.pl + configs/an7581.config configs/release.config > .config
+          make defconfig
+          python3 scripts/check-hg5585f.py --config .config --feeds
+      - name: Regression checks
+        run: bash scripts/test-hg5585f.sh
+      - name: Download and compile
+        run: |
+          make download -j"$(nproc)"
+          make -j"$(nproc)" || make -j1 V=s
+      - name: Verify four images and record sources
+        run: python3 scripts/check-hg5585f.py --collect bin/targets/airoha/an7581
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PonWrt-HG5585F-CT-CU
+          path: output/*
+          if-no-files-found: error
+          retention-days: 14
+  publish:
+    if: inputs.publish
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: PonWrt-HG5585F-CT-CU
+          path: output
+      - name: Publish CT/CU prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="hg5585f-$(date -u +%Y%m%d)-$GITHUB_RUN_NUMBER"
+          gh release create "$tag" output/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --title "PonWrt-HG5585F CT/CU $tag" --notes-file CHANGELOG.md

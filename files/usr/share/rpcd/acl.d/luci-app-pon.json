@@ -1,37 +1,105 @@
 {
-	"luci-app-pon": {
-		"description": "Grant access to PON configuration and board data",
-		"read": {
-			"cgi-io": [ "exec" ],
-			"uci": [ "pon", "airoha-pon-debug" ],
-			"ubus": {
-				"file": [ "read" ]
-			},
-			"file": {
-				"/usr/sbin/ponctl --device * status": [ "exec" ],
-				"/usr/sbin/ponctl --device * status --json": [ "exec" ],
-				"/usr/bin/pondctl status --line *": [ "exec" ],
-				"/usr/libexec/pon-board-identity list": [ "exec" ],
-				"/usr/libexec/pon-board-identity read *": [ "exec" ],
-				"/usr/libexec/airoha-pon-data list": [ "exec" ],
-				"/usr/libexec/airoha-pon-debug log": [ "exec" ],
-				"/tmp/pon-debug.tar.gz": [ "read" ]
-			}
-		},
-		"write": {
-			"cgi-io": [ "upload" ],
-			"uci": [ "pon", "airoha-pon-debug" ],
-			"ubus": {
-				"file": [ "exec", "write" ]
-			},
-			"file": {
-				"/tmp/pon-board-data.bin": [ "write" ],
-				"/usr/libexec/airoha-pon-data write *": [ "exec" ],
-				"/usr/libexec/pon-board-identity write *": [ "exec" ],
-				"/usr/libexec/airoha-pon-debug collect": [ "exec" ],
-				"/usr/libexec/airoha-pon-debug restart": [ "exec" ],
-				"/usr/libexec/airoha-pon-debug log": [ "exec" ]
-			}
-		}
-	}
+  "luci-app-pon": {
+    "description": "Grant access to PON configuration and board data",
+    "read": {
+      "cgi-io": [
+        "exec"
+      ],
+      "uci": [
+        "pon",
+        "airoha-pon-debug"
+      ],
+      "ubus": {
+        "file": [
+          "read"
+        ]
+      },
+      "file": {
+        "/usr/sbin/ponctl --device * status": [
+          "exec"
+        ],
+        "/usr/sbin/ponctl --device * status --json": [
+          "exec"
+        ],
+        "/usr/bin/pondctl status --line *": [
+          "exec"
+        ],
+        "/usr/libexec/pon-board-identity list": [
+          "exec"
+        ],
+        "/usr/libexec/pon-board-identity read *": [
+          "exec"
+        ],
+        "/usr/libexec/airoha-pon-data list": [
+          "exec"
+        ]
+      }
+    },
+    "write": {
+      "cgi-io": [
+        "upload"
+      ],
+      "uci": [
+        "pon",
+        "airoha-pon-debug"
+      ],
+      "ubus": {
+        "file": [
+          "exec",
+          "write",
+          "read"
+        ]
+      },
+      "file": {
+        "/tmp/pon-board-data.bin": [
+          "write"
+        ],
+        "/usr/libexec/airoha-pon-data write *": [
+          "exec"
+        ],
+        "/usr/libexec/pon-board-identity write *": [
+          "exec"
+        ],
+        "/usr/libexec/airoha-pon-debug collect": [
+          "exec"
+        ],
+        "/usr/libexec/airoha-pon-debug restart": [
+          "exec"
+        ],
+        "/tmp/pon-debug.tar.gz": [
+          "read"
+        ]
+      }
+    }
+  },
+  "luci-app-pon-sensitive": {
+    "description": "Export raw PON diagnostics, including credentials, logs and packet captures",
+    "read": {
+      "ubus": {
+        "file": [
+          "read"
+        ]
+      },
+      "file": {
+        "/tmp/pon-debug-sensitive.tar.gz": [
+          "read"
+        ]
+      }
+    },
+    "write": {
+      "ubus": {
+        "file": [
+          "exec"
+        ]
+      },
+      "file": {
+        "/usr/libexec/airoha-pon-debug collect-sensitive": [
+          "exec"
+        ],
+        "/usr/libexec/airoha-pon-debug log": [
+          "exec"
+        ]
+      }
+    }
+  }
 }

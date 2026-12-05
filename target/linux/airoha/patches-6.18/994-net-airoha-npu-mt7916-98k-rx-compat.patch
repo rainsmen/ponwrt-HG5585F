@@ -158,8 +158,8 @@ newer Wi-Fi 7 (Eagle/Kite) 118K firmware:
  #else
  static inline struct airoha_npu *airoha_npu_get(struct device *dev)
  {
-@@ -349,6 +362,11 @@ static inline void airoha_npu_wlan_disab
- 						int q)
+@@ -349,6 +362,11 @@
+ static inline void airoha_npu_wlan_disable_irq(struct airoha_npu *npu, int q)
  {
  }
 +

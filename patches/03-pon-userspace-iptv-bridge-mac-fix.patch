@@ -1,5 +1,5 @@
 diff --git a/luci-app-iptv/root/usr/libexec/iptv-apply b/luci-app-iptv/root/usr/libexec/iptv-apply
-index 59c53f2..de20c95 100755
+index 59c53f2..e36ebc8 100755
 --- a/luci-app-iptv/root/usr/libexec/iptv-apply
 +++ b/luci-app-iptv/root/usr/libexec/iptv-apply
 @@ -262,8 +262,22 @@ write_network_config() {
@@ -27,7 +27,7 @@ index 59c53f2..de20c95 100755
  
  		uci set network.luci_iptv='interface'
  		uci set network.luci_iptv.proto='none'
-@@ -284,8 +298,34 @@ write_firewall_config() {
+@@ -284,8 +298,27 @@ write_firewall_config() {
  	uci commit firewall || fail "Cannot save firewall configuration"
  }
  
@@ -35,7 +35,7 @@ index 59c53f2..de20c95 100755
 +	[ "$ENABLED" -eq 1 ] || return 0
 +	[ -n "$MULTICAST_VLAN" ] || return 0
 +
-+	# 1. 组播与 IGMP 下行口禁用 MAC 学习，彻底杜绝上游 BNG 相同 MAC 表翻转引起机顶盒单播黑洞 (Error 1302)
++	# 1. 组播与 IGMP 下行口禁用 MAC 学习，减少组播源 MAC 干扰业务口学习的风险
 +	if [ -e "/sys/class/net/ct-iptv-mc" ]; then
 +		bridge link set dev ct-iptv-mc learning off 2>/dev/null || true
 +		echo 0 > /sys/class/net/br-iptv/brif/ct-iptv-mc/learning 2>/dev/null || true
@@ -45,13 +45,6 @@ index 59c53f2..de20c95 100755
 +		echo 0 > /sys/class/net/br-iptv/brif/ct-iptv-igmp/learning 2>/dev/null || true
 +	fi
 +
-+	# 2. 动态探测业务口 ct-iptv-svc 上的网关 MAC 并静态固定到业务口
-+	local bng_mac=""
-+	bng_mac="$(bridge fdb show dev ct-iptv-svc 2>/dev/null | awk '/master br-iptv/ && !/permanent/ && !/self/ {print $1; exit}')"
-+	[ -z "$bng_mac" ] && bng_mac="$(ip neigh show dev ct-iptv-svc 2>/dev/null | awk '/lladdr/ {print $5; exit}')"
-+	if [ -n "$bng_mac" ]; then
-+		bridge fdb replace "$bng_mac" dev ct-iptv-svc master static 2>/dev/null || true
-+	fi
 +}
 +
  reload_runtime() {
@@ -63,7 +56,7 @@ index 59c53f2..de20c95 100755
  
  	if [ "$ENABLED" -eq 1 ]; then
  		# The bridge must be filtered from its first forwarded frame.
-@@ -314,6 +354,7 @@ write_nft_rules
+@@ -314,6 +347,7 @@ write_nft_rules
  write_network_config
  write_firewall_config
  reload_runtime

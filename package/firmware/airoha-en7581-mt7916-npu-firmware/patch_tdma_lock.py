@@ -3,14 +3,18 @@
 98K Airoha EN7581 MT7916 NPU RV32 固件微补丁生成器与校验工具：
 为 tdma_tx_enq (0x8400a82e) 注入硬件阻塞互斥锁 (lock_id=10)、pkt_idx 越界防护
 (0..2999，越界返回 0 避免毒化 pkt_free) 与包长防下溢护栏，并在写描述符与写硬件
-门铃 TDMA1_CTX (0x1fb50818) 之间插入跨总线 fence iorw, iorw，根治多核并发与
-乱序导致的 PSE Port 7 死锁。
+门铃 TDMA1_CTX (0x1fb50818) 之间插入跨总线 fence iorw, iorw，用于缓解多核并发与乱序风险；完整性校验不证明硬件行为正确。
 """
 
 import argparse
 import hashlib
 import pathlib
 import struct
+
+# Pinned to the inherited a8429213 binary; not a vendor authenticity signature.
+ORIGINAL_SHA256 = "d74aa2f81214fda24725529a6000bb05c22c2da6f40dfd63f0c20ef067db08af"
+DATA_SHA256 = "11013d492120f406586413bad2689305f2713da2f0ebdde21feaf03fc93b0e3a"
+PATCHED_SHA256 = "70169b2f4ef266bf74ce546bf8daafd3b7fced198cfdab70ca8f6ab4d6d0189b"
 
 VMA_BASE = 0x84000000
 ORIG_SIZE = 98260  # 0x17fd4
@@ -184,6 +188,10 @@ def build_trampoline() -> bytes:
 
 
 def verify_patched(img: bytes) -> None:
+    if hashlib.sha256(img).hexdigest() != PATCHED_SHA256:
+        raise ValueError("patched firmware SHA256 mismatch")
+    if img[TRAMP_OFF:] != build_trampoline():
+        raise ValueError("trampoline differs from generator")
     expected_len = TRAMP_OFF + 0xA0
     assert len(img) == expected_len, f"unexpected output size {len(img)}"
     patch_call = struct.unpack_from("<I", img, CALL_SITE_OFF)[0]
@@ -241,6 +249,8 @@ def verify_patched(img: bytes) -> None:
 
 def patch_firmware(src_path: pathlib.Path, dst_path: pathlib.Path) -> None:
     raw = src_path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != ORIGINAL_SHA256:
+        raise ValueError("input firmware SHA256 mismatch")
     if len(raw) != ORIG_SIZE:
         raise SystemExit(f"错误: 输入固件大小 {len(raw)} != {ORIG_SIZE}，请传入未打补丁的原版 98K 固件")
     cur_insn = struct.unpack_from("<I", raw, CALL_SITE_OFF)[0]
@@ -269,7 +279,10 @@ def main() -> None:
     ap.add_argument("-i", "--input", type=pathlib.Path, default=default_bin, help="输入固件路径（原版或 --verify 时的已补丁固件）")
     ap.add_argument("-o", "--output", type=pathlib.Path, help="输出已补丁固件路径")
     ap.add_argument("--verify", action="store_true", help="仅对输入文件执行反汇编与字节完整性校验")
+    ap.add_argument("--verify-data", type=pathlib.Path, help="Also verify the pinned NPU data image")
     args = ap.parse_args()
+    if args.verify_data and hashlib.sha256(args.verify_data.read_bytes()).hexdigest() != DATA_SHA256:
+        raise ValueError("data firmware SHA256 mismatch")
     if args.verify:
         data = args.input.read_bytes()
         verify_patched(data)

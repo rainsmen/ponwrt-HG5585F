@@ -1,0 +1,27 @@
+Subject: [PATCH] mt7915: keep HG5585F on host RX until NPU recovery and replay are verified
+
+--- a/mt7915/npu.c
++++ b/mt7915/npu.c
+@@ -426,7 +426,7 @@
+ static bool npu_fast_flag;
+ module_param(npu_fast_flag, bool, 0444);
+ MODULE_PARM_DESC(npu_fast_flag,
+-		 "Enable 98K NPU 5GHz dual-core fast pipeline (default: 1)");
++		 "Enable 98K NPU 5GHz dual-core fast pipeline (default: 0)");
+ 
+ int mt7915_npu_init(struct mt7915_dev *dev)
+ {
+@@ -439,6 +439,13 @@
+ 	bool is_98k;
+ 	u8 queue;
+ 	int i, j, err;
++
++	/* No verified DMA-drain/replay contract for the HG5585F 98K firmware.
++	 * Return before publishing any RX/BA addresses; dma_init keeps WED.
++	 */
++	if (of_machine_is_compatible("fiberhome,hg5585f-ct") ||
++	    of_machine_is_compatible("fiberhome,hg5585f-cu"))
++		return -EOPNOTSUPP;
+ 
+ 	if (!npu_enable)
+ 		return -EOPNOTSUPP;

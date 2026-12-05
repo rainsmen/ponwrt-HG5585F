@@ -143,8 +143,8 @@ Subject: [PATCH] mt76: mt7915: enable 98K NPU 5GHz dual-core fast pipeline and c
  MODULE_PARM_DESC(npu_enable,
  		 "Enable the Airoha NPU Wi-Fi RX offload path (default: 1)");
  
-+static bool npu_fast_flag = true;
-+module_param(npu_fast_flag, bool, 0644);
++static bool npu_fast_flag;
++module_param(npu_fast_flag, bool, 0444);
 +MODULE_PARM_DESC(npu_fast_flag,
 +		 "Enable 98K NPU 5GHz dual-core fast pipeline (default: 1)");
 +

@@ -8,8 +8,8 @@
 var HELPER = '/usr/libexec/airoha-pon-debug';
 var BUNDLE = '/tmp/pon-debug.tar.gz';
 
-function downloadBundle() {
-	return fs.read_direct(BUNDLE, 'blob').then(function(blob) {
+function downloadBundle(path) {
+	return fs.read_direct(path, 'blob').then(function(blob) {
 		var url = window.URL.createObjectURL(blob);
 		var link = document.createElement('a');
 		var now = new Date();
@@ -36,13 +36,23 @@ return view.extend({
 		var button = document.getElementById('pon-debug-download');
 		button.disabled = true;
 		button.classList.add('spinning');
-		return fs.exec_direct(HELPER, ['collect']).then(downloadBundle).catch(function(error) {
+		return fs.exec_direct(HELPER, ['collect']).then(function() { return downloadBundle(BUNDLE); }).catch(function(error) {
 			ui.addNotification(null, E('p', {}, _('Unable to create diagnostic package: %s').format(error.message)));
 		}).finally(function() {
 			button.disabled = false;
 			button.classList.remove('spinning');
 		});
 	},
+
+    handleSensitiveDownload: function() {
+        if (!window.confirm(_('原始诊断包含认证信息、密码和抓包，仅限授权管理员。继续导出？')))
+            return;
+        return fs.exec_direct(HELPER, ['collect-sensitive']).then(function() {
+            return downloadBundle('/tmp/pon-debug-sensitive.tar.gz');
+        }).catch(function(error) {
+            ui.addNotification(null, E('p', {}, _('无法导出原始诊断（需要敏感诊断权限）：%s').format(error.message)));
+        });
+    },
 
 	handleRestart: function() {
 		var button = document.getElementById('pon-debug-restart');
@@ -103,7 +113,7 @@ return view.extend({
 		var m, s, o;
 
 		m = new form.Map('airoha-pon-debug', _('PON 链路调试与网络诊断 (Debug)'),
-			_('调试模式会在内存环形缓冲区持续记录原始 PON、OMCI 和 OAM 交互报文，支持在线查看实时链路日志、下载完整抓包诊断包及安全重载 PON 线路。'));
+			_('调试模式会在内存环形缓冲区持续记录原始 PON、OMCI 和 OAM 交互报文，支持在线查看实时链路日志、下载基础诊断包、单独导出敏感原始抓包及重载 PON 线路。'));
 		m.chain('pon');
 		m.readonly = !L.hasViewPermission();
 
@@ -148,14 +158,15 @@ return view.extend({
 				]),
 				E('div', { 'class': 'cbi-section' }, [
 					E('h3', {}, _('高级诊断与维护操作')),
-					E('p', {}, _('收集包含原始 pcap 抓包、PON 寄存器状态、系统日志及网络拓扑的完整诊断压缩包，或软重启 PON 线路重新握手 OLT。')),
+					E('p', {}, _('基础包不包含配置、原始抓包、认证状态或系统日志，但仍包含网络地址。原始包需要单独权限，可能包含密码；导出后请谨慎分享。')),
 					E('div', { 'class': 'cbi-page-actions' }, [
 						E('button', {
 							'class': 'cbi-button cbi-button-action',
 							'id': 'pon-debug-download',
 							'disabled': m.readonly || null,
 							'click': ui.createHandlerFn(this, 'handleDownload')
-						}, _('📦 下载完整诊断包 (tar.gz)')),
+						}, _('📦 下载基础诊断包 (tar.gz)')),
+						E('button', { 'class': 'cbi-button', 'disabled': m.readonly || null, 'click': ui.createHandlerFn(this, 'handleSensitiveDownload') }, _('导出敏感原始诊断')),
 						E('button', {
 							'class': 'cbi-button cbi-button-negative',
 							'id': 'pon-debug-restart',

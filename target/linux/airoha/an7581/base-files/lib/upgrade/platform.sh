@@ -4,7 +4,7 @@ REQUIRE_IMAGE_METADATA=1
 
 airoha_require_ubi_layout()
 {
-	local ubidev volume fip_volume
+	local ubidev volume fip_volume volume_id
 
 	ubidev="$(nand_find_ubi ubi)"
 	[ -n "$ubidev" ] || {
@@ -13,7 +13,8 @@ airoha_require_ubi_layout()
 	}
 
 	for volume in fip ubootenv ubootenv2 "$@"; do
-		if ! nand_find_volume "$ubidev" "$volume" >/dev/null; then
+		volume_id="$(nand_find_volume "$ubidev" "$volume")"
+		if [ -z "$volume_id" ] || [ ! -d "/sys/class/ubi/$volume_id" ]; then
 			echo "UBI base volume $volume is missing; repair the layout from U-Boot recovery."
 			return 1
 		fi
@@ -30,6 +31,11 @@ platform_check_image() {
 	local board=$(board_name)
 
 	[ "$#" -gt 1 ] && return 1
+	if [ -r /proc/device-tree/variant ] &&
+	   [ "$(tr -d '\000' < /proc/device-tree/variant)" = "usb-sfp" ]; then
+		echo "USB/SFP hardware variants are not supported by HG5585F CT/CU images."
+		return 1
+	fi
 
 	case "$board" in
 	gemtek,xg2010g|\

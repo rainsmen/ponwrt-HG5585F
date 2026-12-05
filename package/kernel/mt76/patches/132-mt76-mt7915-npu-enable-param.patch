@@ -13,10 +13,10 @@ continues with the plain WED path.
  	dev->npu = NULL;
  }
  
-+static bool npu_enable = true;
-+module_param(npu_enable, bool, 0644);
++static bool npu_enable;
++module_param(npu_enable, bool, 0444);
 +MODULE_PARM_DESC(npu_enable,
-+		 "Enable the Airoha NPU Wi-Fi RX offload path (default: 1)");
++		 "Enable the Airoha NPU Wi-Fi RX offload path (default: 0)");
 +
  int mt7915_npu_init(struct mt7915_dev *dev)
  {

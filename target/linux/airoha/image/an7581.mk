@@ -66,7 +66,6 @@ define Device/airoha_an7581-evb-multievb
   ARTIFACT/bl31-uboot.fip := an7581-bl31-uboot rfb
   ARTIFACTS := preloader.bin bl31-uboot.fip
 endef
-TARGET_DEVICES += airoha_an7581-evb-multievb
 
 define Device/gemtek_w1700k-ubi
   DEVICE_VENDOR := Gemtek
@@ -104,7 +103,6 @@ define Device/gemtek_w1700k-ubi
   ARTIFACT/chainload-uboot.itb := an7581-chainloader gemtek_w1700k
   SOC := an7581
 endef
-TARGET_DEVICES += gemtek_w1700k-ubi
 
 define Device/gemtek_xg2010g
   DEVICE_VENDOR := Gemtek
@@ -129,7 +127,6 @@ define Device/gemtek_xg2010g
 	kmod-airoha-en7572 kmod-airoha-xpon airoha-ponctl airoha-pond \
 	fitblk nand-utils ubi-utils
 endef
-TARGET_DEVICES += gemtek_xg2010g
 
 define Device/nokia_valyrian
   DEVICE_VENDOR := Nokia
@@ -144,7 +141,6 @@ define Device/nokia_valyrian
   ARTIFACT/bl31-uboot.fip := an7581-bl31-uboot nokia_valyrian
   ARTIFACTS := preloader.bin bl31-uboot.fip
 endef
-TARGET_DEVICES += nokia_valyrian
 
 define Device/fiberhome_hg5382a
   $(call Device/FitImageLzma)
@@ -169,7 +165,6 @@ define Device/fiberhome_hg5382a
     kmod-airoha-paged-bosa kmod-airoha-xpon airoha-ponctl airoha-pond \
     fitblk nand-utils ubi-utils
 endef
-TARGET_DEVICES += fiberhome_hg5382a
 
 # HG5585F variants share parallel NAND, PON, MT7916D, and dual USB.
 define Device/fiberhome_hg5585f-common
@@ -184,7 +179,7 @@ define Device/fiberhome_hg5585f-common
   KERNEL_INITRAMFS_SUFFIX := -recovery.itb
   IMAGES := sysupgrade.itb
   # PON and MT7916D read per-device calibration from factory UBI NVMEM cells.
-  DEVICE_PACKAGES := kmod-gpio-button-hotplug kmod-leds-gpio kmod-usb3 \
+  DEVICE_PACKAGES := kmod-gpio-button-hotplug kmod-leds-gpio kmod-usb3 kmod-usb-ledtrig-usbport \
     kmod-airoha-paged-bosa kmod-airoha-xpon airoha-ponctl airoha-pond \
 	 kmod-mt7915e kmod-mt7916-firmware airoha-en7581-mt7916-npu-firmware wpad-openssl \
 	 fitblk nand-utils ubi-utils $(AIROHA_USB_STORAGE_PACKAGES)
@@ -205,7 +200,6 @@ define Device/fiberhome_hg5585f-ct
   DEVICE_VARIANT := CT
   DEVICE_DTS := an7581-fiberhome-hg5585f-ct
   DEVICE_PACKAGES += kmod-phy-maxlinear
-  SUPPORTED_DEVICES += fiberhome,hg5585f-ct-usb-sfp
   $(call Device/fiberhome_hg5585f-images)
 endef
 TARGET_DEVICES += fiberhome_hg5585f-ct
@@ -257,7 +251,6 @@ define Device/znxt_zn515xg-d
     nand-utils ubi-utils $(AIROHA_USB_STORAGE_PACKAGES)
   DEVICE_PACKAGES += fitblk
 endef
-TARGET_DEVICES += znxt_zn515xg-d
 
 define Device/znxt_zn504xg-d
   $(call Device/znxt_zn50xg-d-common)
@@ -268,7 +261,6 @@ define Device/znxt_zn504xg-d
     airoha-ponctl airoha-pond nand-utils ubi-utils
   DEVICE_PACKAGES += fitblk
 endef
-TARGET_DEVICES += znxt_zn504xg-d
 
 # UNG00A uses BL2 in the first block followed by a full-capacity UBI partition.
 define Device/unionman_ung00a
@@ -293,7 +285,6 @@ define Device/unionman_ung00a
 	 kmod-phy-airoha-en8811h kmod-airoha-en7572 kmod-airoha-xpon \
 	 airoha-ponctl airoha-pond fitblk nand-utils ubi-utils
 endef
-TARGET_DEVICES += unionman_ung00a
 
 define Device/h3c_hm2004-du
   $(call Device/FitImageLzma)
@@ -320,7 +311,6 @@ define Device/h3c_hm2004-du
 	 kmod-mt7915e kmod-mt7916-firmware wpad-openssl \
 	 fitblk nand-utils ubi-utils $(AIROHA_USB_STORAGE_PACKAGES)
 endef
-TARGET_DEVICES += h3c_hm2004-du
 
 define Device/nokia_xg-040g-md-common
   $(call Device/FitImageLzma)
@@ -365,7 +355,6 @@ define Device/nokia_xg-040g-md-ubi
   SUPPORTED_DEVICES += nokia,xg-040g-md-ubi-usb-sfp
   $(call Device/nokia_xg-040g-md-ubi-images)
 endef
-TARGET_DEVICES += nokia_xg-040g-md-ubi
 
 define Device/nokia_xg-040g-md-ubi-usb-sfp
   $(call Device/nokia_xg-040g-md-common)
@@ -374,7 +363,6 @@ define Device/nokia_xg-040g-md-ubi-usb-sfp
   SUPPORTED_DEVICES += nokia,xg-040g-md-ubi
   $(call Device/nokia_xg-040g-md-ubi-images)
 endef
-TARGET_DEVICES += nokia_xg-040g-md-ubi-usb-sfp
 
 define Device/quantum_q1000k-ubi
   DEVICE_VENDOR := Quantum Fiber
@@ -405,7 +393,6 @@ define Device/quantum_q1000k-ubi
 	append-metadata | check-size
   SOC := an7581
 endef
-TARGET_DEVICES += quantum_q1000k-ubi
 
 define Device/nokia_xg-040g-tf-ubi
   $(call Device/nokia_xg-040g-tf-common)
@@ -423,7 +410,6 @@ define Device/nokia_xg-040g-tf-ubi
 	append-metadata
   DEVICE_PACKAGES += fitblk
 endef
-TARGET_DEVICES += nokia_xg-040g-tf-ubi
 
 # FiberHome AN4475-G2: 10G xPON uplink plus FTTR downstream, 512 MiB
 # SPI-NAND, MT7990AN/MT7976CN Wi-Fi 7 (PCI 14c3:7993 / 14c3:799b), one
@@ -464,4 +450,3 @@ define Device/fiberhome_an4475-g2
 	wpad-openssl \
 	fitblk nand-utils ubi-utils
 endef
-TARGET_DEVICES += fiberhome_an4475-g2

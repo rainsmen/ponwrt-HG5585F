@@ -1,6 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-only
 
+umask 077
 . /lib/functions.sh
 
 STATE_DIR="/tmp/airoha-pon-debug"
@@ -163,14 +164,19 @@ copy_config() {
 
 collect_bundle() {
 	local size result
+	mkdir -p "$STATE_DIR" || return 1
+	chmod 0700 "$STATE_DIR" || return 1
+	mkdir "$STATE_DIR/collect.lock" 2>/dev/null || return 1
+	WORK_DIR="$(mktemp -d "$STATE_DIR/bundle.XXXXXX")" || { rmdir "$STATE_DIR/collect.lock"; return 1; }
+	ARCHIVE_TMP="$(mktemp "$BUNDLE_PATH.XXXXXX")" || { rm -rf "$WORK_DIR"; rmdir "$STATE_DIR/collect.lock"; return 1; }
+	trap 'rm -rf "$WORK_DIR"; rm -f "$ARCHIVE_TMP"; rmdir "$STATE_DIR/collect.lock"' EXIT
+	trap 'exit 1' HUP INT TERM
 
 	# Stopping tcpdump flushes libpcap buffers before the bundle is compressed.
 	/etc/init.d/airoha-pon-debug stop >/dev/null 2>&1 || true
 	# procd returns before the capture helpers forward SIGTERM to tcpdump.
 	sleep 1
-	rm -rf "$WORK_DIR"
-	rm -f "$BUNDLE_PATH"
-	mkdir -p "$WORK_DIR"
+	# Keep the previous archive until the new one is complete.
 	chmod 0700 "$STATE_DIR" "$WORK_DIR"
 
 	{
@@ -180,15 +186,18 @@ collect_bundle() {
 		cat /tmp/sysinfo/model 2>/dev/null || true
 	} > "$WORK_DIR/system.txt"
 	apk info -v > "$WORK_DIR/packages.txt" 2>&1 || true
-	[ ! -r "$RESTART_LOG" ] || cp "$RESTART_LOG" "$WORK_DIR/pon-restart.log"
-	[ ! -d "$PRE_RESTART_DIR" ] || cp -a "$PRE_RESTART_DIR" "$WORK_DIR/pre-restart"
-	copy_config
+	if [ "$SENSITIVE" -eq 1 ]; then
+		[ ! -r "$RESTART_LOG" ] || cp "$RESTART_LOG" "$WORK_DIR/pon-restart.log"
+		[ ! -d "$PRE_RESTART_DIR" ] || cp -a "$PRE_RESTART_DIR" "$WORK_DIR/pre-restart"
+		copy_config
 
-	config_load pon
-	config_foreach capture_line_state xpon
-	config_foreach capture_omci_state omci
-	config_foreach capture_oam_state oam
-	capture_npu_state
+		config_load pon
+		config_foreach capture_line_state xpon
+		config_foreach capture_omci_state omci
+		config_foreach capture_oam_state oam
+		capture_npu_state
+
+	fi
 
 	write_command "$WORK_DIR/ip-link.txt" ip -s -d link show
 	write_command "$WORK_DIR/ip-address.txt" ip -s address show
@@ -196,30 +205,36 @@ collect_bundle() {
 	write_command "$WORK_DIR/ip-neighbour.txt" ip -s neighbour show
 	write_command "$WORK_DIR/bridge-vlan.txt" bridge vlan show
 	write_command "$WORK_DIR/bridge-mdb.txt" bridge mdb show
-	write_command "$WORK_DIR/network-runtime.json" ubus call network.interface dump
-	write_command "$WORK_DIR/processes.txt" ps w
-	write_command "$WORK_DIR/nft-ruleset.txt" nft list ruleset
-	write_shell_command "$WORK_DIR/proc-interrupts.txt" \
-		"grep -Ei 'pon|xgpon|epon|airoha' /proc/interrupts || true"
-	write_command "$WORK_DIR/dmesg.txt" dmesg
-	write_command "$WORK_DIR/logread.txt" logread
+	if [ "$SENSITIVE" -eq 1 ]; then
+		write_command "$WORK_DIR/network-runtime.json" ubus call network.interface dump
+		write_command "$WORK_DIR/processes.txt" ps w
+		write_command "$WORK_DIR/nft-ruleset.txt" nft list ruleset
+		write_shell_command "$WORK_DIR/proc-interrupts.txt" \
+			"grep -Ei 'pon|xgpon|epon|airoha' /proc/interrupts || true"
+		write_command "$WORK_DIR/dmesg.txt" dmesg
+		write_command "$WORK_DIR/logread.txt" logread
+	fi
+
 	capture_bridge_state
 
-	if [ -d "$CAPTURE_DIR" ]; then
-		mkdir -p "$WORK_DIR/pcap"
-		cp -a "$CAPTURE_DIR"/. "$WORK_DIR/pcap/" 2>/dev/null || true
-	fi
-	if [ -d /sys/fs/pstore ]; then
-		mkdir -p "$WORK_DIR/pstore"
-		cp -a /sys/fs/pstore/. "$WORK_DIR/pstore/" 2>/dev/null || true
+	if [ "$SENSITIVE" -eq 1 ]; then
+		if [ -d "$CAPTURE_DIR" ]; then
+			mkdir -p "$WORK_DIR/pcap"
+			cp -a "$CAPTURE_DIR"/. "$WORK_DIR/pcap/" 2>/dev/null || true
+		fi
+		if [ -d /sys/fs/pstore ]; then
+			mkdir -p "$WORK_DIR/pstore"
+			cp -a /sys/fs/pstore/. "$WORK_DIR/pstore/" 2>/dev/null || true
+		fi
+
 	fi
 
 	result=0
-	tar -C "$STATE_DIR" -czf "$BUNDLE_PATH" "$(basename "$WORK_DIR")" || result=$?
+	tar -C "$STATE_DIR" -czf "$ARCHIVE_TMP" "$(basename "$WORK_DIR")" || result=$?
 	/etc/init.d/airoha-pon-debug start >/dev/null 2>&1 || true
 	[ "$result" -eq 0 ] || return "$result"
 
-	chmod 0600 "$BUNDLE_PATH"
+	chmod 0600 "$ARCHIVE_TMP" && mv -f "$ARCHIVE_TMP" "$BUNDLE_PATH" || return 1
 	size="$(wc -c < "$BUNDLE_PATH")"
 	printf '{"path":"%s","size":%u}\n' "$BUNDLE_PATH" "$size"
 }
@@ -482,7 +497,7 @@ restart_pon() {
 			config_foreach add_oam_capture oam
 		fi
 		/etc/init.d/airoha-pond start || RESTART_FAILED=1
-		wait_control_captures
+		wait_control_captures || RESTART_FAILED=1
 		config_foreach line_up xpon
 	} >> "$RESTART_LOG" 2>&1
 
@@ -499,7 +514,8 @@ case "$1" in
 enable) set_debug 1 ;;
 disable) set_debug 0 ;;
 status) show_status ;;
-collect) collect_bundle ;;
+collect) SENSITIVE=0; collect_bundle ;;
+collect-sensitive) SENSITIVE=1; BUNDLE_PATH=/tmp/pon-debug-sensitive.tar.gz; collect_bundle ;;
 restart) restart_pon ;;
 log)
 	logread | grep -Ei "airoha|pond|omci|oam|pppd|pon0" | tail -n 80 2>/dev/null || true
@@ -510,7 +526,7 @@ capture)
 	capture_interface "$@"
 	;;
 *)
-	printf 'usage: %s enable|disable|status|collect|restart\n' "$0" >&2
+	printf 'usage: %s enable|disable|status|collect|collect-sensitive|restart\n' "$0" >&2
 	exit 2
 	;;
 esac

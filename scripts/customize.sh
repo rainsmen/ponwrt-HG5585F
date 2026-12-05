@@ -1,77 +1,40 @@
 #!/usr/bin/env bash
 set -euo pipefail
+TOP_DIR="$(pwd)"
 
-# PonWrt-ZN504 Custom Package & Architecture Integration Script
-# Integrates:
-# - QWRT Recommended: Airoha PPE / EIP-93, CPUFreq, RAMFree, Diskman, TTYD, FileTransfer
-# - QWRT Optional: Samba4, GecoosAC, WOL Ultra
-# - Kahen Essence: Temperature RPC (/sbin/tempinfo), Footstrap Theme, Clean Feeds
-# - LeoooChen Essence: Line-rate PPPoE / XG-PON offload & High Throughput Buffers
-# - Honk eBPF & Tailscale: Zero-copy transparent proxy & secure mesh VPN
-
-echo "=== [PonWrt-ZN504] Preparing build dependencies and custom packages ==="
-
-# 1. 确保 luci-app-airoha-npu (NPU/PPE SoC 状态监控) 处于可用状态
-if [ ! -d "./package/luci-app-airoha-npu" ]; then
-    echo "--> Cloning luci-app-airoha-npu..."
-    git clone --depth 1 https://github.com/rchen14b/luci-app-airoha-npu.git ./package/luci-app-airoha-npu
-else
-    echo "[OK] luci-app-airoha-npu is present"
-fi
-
-# 2. 清理历史遗留 Momo 组件
-rm -rf ./package/luci-app-momo 2>/dev/null || true
-echo "[OK] Momo package removed, Honk & Tailscale ready"
-
-# 3. 集成 Kahen 精华：luci-theme-footstrap (轻量响应式主题)
-if [ ! -d "./package/luci-theme-footstrap" ]; then
-    echo "--> Importing luci-theme-footstrap..."
+# HG5585F CT/CU build preparation. All external inputs are pinned.
+echo "=== [PonWrt-HG5585F] Preparing packages ==="
+python3 scripts/check-hg5585f.py --feeds
+[ -d package/luci-app-airoha-npu ] || { echo 'Missing tracked NPU status package' >&2; exit 1; }
+if [ ! -d package/luci-theme-footstrap ]; then
     tmp_theme="$(mktemp -d)"
-    git clone --depth 1 https://github.com/VizzleTF/luci-theme-footstrap.git "$tmp_theme/footstrap"
+    trap 'rm -rf "$tmp_theme"' EXIT
+    git init -q "$tmp_theme/footstrap"
+    git -C "$tmp_theme/footstrap" fetch --depth=1 https://github.com/VizzleTF/luci-theme-footstrap.git fa481c3ef698dad754fff26df00177ccb0795c92
+    git -C "$tmp_theme/footstrap" checkout --detach FETCH_HEAD
     if [ -d "$tmp_theme/footstrap/luci-theme-footstrap" ]; then
-        cp -a "$tmp_theme/footstrap/luci-theme-footstrap" ./package/luci-theme-footstrap
-    elif [ -f "$tmp_theme/footstrap/Makefile" ]; then
-        cp -a "$tmp_theme/footstrap" ./package/luci-theme-footstrap
+        cp -a "$tmp_theme/footstrap/luci-theme-footstrap" package/luci-theme-footstrap
+    else
+        cp -a "$tmp_theme/footstrap" package/luci-theme-footstrap
     fi
-    rm -rf "$tmp_theme"
 fi
+
+python3 scripts/check-hg5585f.py --theme
 
 # 4. 集成 Kahen 精华：自动连接 autocore 温度检测至 LuCI 状态界面
 if [ -f "./scripts/integrate-temperature.py" ]; then
     echo "--> Running temperature integration..."
-    python3 ./scripts/integrate-temperature.py . || true
+    python3 ./scripts/integrate-temperature.py .
 fi
 
-# 5. 集成 NNdroid 关键优化：EN7572 激光冷启动防抖 & LOID 补零方向与原始报文字节展示
-TOP_DIR="$(pwd)"
-if [ -d "./feeds/pon_drivers" ] && [ -f "$TOP_DIR/patches/01-pon-drivers-epon-laser-recovery.patch" ]; then
-    echo "--> Applying EN7572 burst laser latch recovery patch to pon_drivers..."
-    (cd feeds/pon_drivers && git apply --check "$TOP_DIR/patches/01-pon-drivers-epon-laser-recovery.patch" 2>/dev/null && git apply "$TOP_DIR/patches/01-pon-drivers-epon-laser-recovery.patch") || true
-    ./scripts/feeds install -p pon_drivers -f || true
-fi
+# Required patches must apply, or already be fully applied, to locked feeds.
+bash scripts/apply-required-patch.sh feeds/pon_drivers patches/01-pon-drivers-epon-laser-recovery.patch
+bash scripts/apply-required-patch.sh feeds/pon_userspace patches/02-pon-userspace-loid-padding-wire-view.patch
+bash scripts/apply-required-patch.sh feeds/pon_userspace patches/03-pon-userspace-iptv-bridge-mac-fix.patch
+./scripts/feeds install -p pon_drivers -f
+./scripts/feeds install -p pon_userspace -f
 
-if [ -d "./feeds/pon_userspace" ] && [ -f "$TOP_DIR/patches/02-pon-userspace-loid-padding-wire-view.patch" ]; then
-    echo "--> Applying LOID padding & wire byte preview patch to pon_userspace..."
-    (cd feeds/pon_userspace && git apply --check "$TOP_DIR/patches/02-pon-userspace-loid-padding-wire-view.patch" 2>/dev/null && git apply "$TOP_DIR/patches/02-pon-userspace-loid-padding-wire-view.patch") || true
-    ./scripts/feeds install -p pon_userspace -f || true
-fi
-
-if [ -d "./feeds/pon_userspace" ] && [ -f "$TOP_DIR/patches/03-pon-userspace-iptv-bridge-mac-fix.patch" ]; then
-    echo "--> Applying IPTV bridge MAC flipping root-fix patch to pon_userspace..."
-    (cd feeds/pon_userspace && git apply --check "$TOP_DIR/patches/03-pon-userspace-iptv-bridge-mac-fix.patch" 2>/dev/null && git apply "$TOP_DIR/patches/03-pon-userspace-iptv-bridge-mac-fix.patch") || true
-    ./scripts/feeds install -p pon_userspace -f || true
-fi
-
-# 6. 升级 tailscale 核心至最新稳定版 1.104.7 (安全网状互联)
-TAILSCALE_MK="./feeds/packages/net/tailscale/Makefile"
-if [ -f "$TAILSCALE_MK" ] && ! grep -q "PKG_VERSION:=1.104.7" "$TAILSCALE_MK"; then
-    echo "--> Updating tailscale to 1.104.7..."
-    sed -i -E \
-        -e 's/^PKG_VERSION:=.*$/PKG_VERSION:=1.104.7/' \
-        -e 's/^PKG_HASH:=.*$/PKG_HASH:=fa1c922b33d0f6db6b073800d7a62fa84081323d247b21547c63a98ed7ecac14/' \
-        "$TAILSCALE_MK"
-    rm -f ./tmp/.packageinfo ./tmp/.config-package.in 2>/dev/null || true
-fi
+# Package versions and hashes come from the locked packages feed.
 
 # 7. 修复 ttyd 1.7.7 与 libwebsockets 5.1.0 外部 libuv 事件循环兼容问题（监听即退出）
 if [ -d "./feeds/packages/utils/ttyd" ] && [ -f "$TOP_DIR/patches/ttyd-101-run-libuv-loop-directly-for-lws-5.1.patch" ]; then
@@ -79,7 +42,7 @@ if [ -d "./feeds/packages/utils/ttyd" ] && [ -f "$TOP_DIR/patches/ttyd-101-run-l
     mkdir -p ./feeds/packages/utils/ttyd/patches
     cp -f "$TOP_DIR/patches/ttyd-101-run-libuv-loop-directly-for-lws-5.1.patch" \
         ./feeds/packages/utils/ttyd/patches/101-run-libuv-loop-directly-for-lws-5.1.patch
-    ./scripts/feeds install -p packages -f ttyd || true
+    ./scripts/feeds install -p packages -f ttyd
 fi
 
 # 7.1 修复 LuCI Web 刷写系统在大配置保留压缩超过 5 秒时过早重连刷新页面问题
@@ -99,7 +62,7 @@ if [ -f "$RTP2HTTPD_INIT" ] && grep -q '\[ "\$val" -eq "1" \]' "$RTP2HTTPD_INIT"
         -e 's/\[ "\$val" -eq "1" \]/[ "${val:-0}" = "1" ]/' \
         -e 's/\[ "\$enabled" -eq "1" \]/[ "${enabled:-0}" = "1" ]/' \
         "$RTP2HTTPD_INIT"
-    ./scripts/feeds install -p packages -f rtp2httpd || true
+    ./scripts/feeds install -p packages -f rtp2httpd
 fi
 
 # 8. 规避 Airoha 架构下非必要 feed 循环依赖 (如无用的 squeezelite 音频)
@@ -107,4 +70,4 @@ if [ -L "./package/feeds/packages/squeezelite" ]; then
     rm -f "./package/feeds/packages/squeezelite"
 fi
 
-echo "=== [PonWrt-ZN504] Build preparation complete ==="
+echo "=== [PonWrt-HG5585F] Build preparation complete ==="

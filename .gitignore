@@ -18,6 +18,8 @@
 /overlay
 /package/feeds
 /package/openwrt-packages
+/package/luci-theme-footstrap/
+__pycache__/
 /*.patch
 /llvm-bpf*
 key-build*

@@ -1,0 +1,50 @@
+Subject: [PATCH] net: airoha: quarantine mailbox storage after an unconfirmed reply
+
+Do not reuse a coherent request buffer that the NPU may still access.
+The fault is shared by PPE and WLAN core-0 commands and requires reboot.
+
+--- a/drivers/net/ethernet/airoha/airoha_npu.c
++++ b/drivers/net/ethernet/airoha/airoha_npu.c
+@@ -194,6 +194,10 @@
+ 	 * foe_commit under atomic context).
+ 	 */
+ 	spin_lock_bh(&core->lock);
++	if (core->mailbox_failed) {
++		spin_unlock_bh(&core->lock);
++		return -ESHUTDOWN;
++	}
+ 
+ 	memcpy(core->buf, data, len);
+ 	dma_wmb();
+@@ -209,6 +213,11 @@
+ 					      REG_CR_MBQ0_CTRL(3) + offset,
+ 					      val, (val & MBOX_MSG_DONE),
+ 					      100, AIROHA_NPU_MBOX_TIMEOUT_US);
++	/* A late reply may still access the shared buffer. Never reuse it
++	 * after an unconfirmed completion, even if DONE arrives later.
++	 */
++	if (ret)
++		core->mailbox_failed = true;
+ 	if (!ret && FIELD_GET(MBOX_MSG_STATUS, val) != NPU_MBOX_SUCCESS)
+ 		ret = -EINVAL;
+ 
+@@ -222,7 +231,7 @@
+ 
+ 	if (ret == -ETIMEDOUT)
+ 		dev_err_ratelimited(npu->dev,
+-				    "mailbox function %d timed out\n",
++				    "mailbox function %d timed out; quarantined until reboot\n",
+ 				    func_id);
+ 
+ 	return ret;
+--- a/include/linux/soc/airoha/airoha_offload.h
++++ b/include/linux/soc/airoha/airoha_offload.h
+@@ -215,6 +215,8 @@
+ 		/* Coherent bounce buffer for mailbox cmd/rsp */
+ 		void *buf;
+ 		dma_addr_t addr;
++		/* Protected by lock; only a proven hardware reset can clear this. */
++		bool mailbox_failed;
+ 	} cores[NPU_NUM_CORES];
+ 
+ 	int irqs[NPU_NUM_IRQ];
