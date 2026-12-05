@@ -52,6 +52,8 @@ jobs:
           python3 scripts/check-hg5585f.py --config .config --feeds
       - name: Regression checks
         run: bash scripts/test-hg5585f.sh
+      - name: Normalize source timestamps for reusable OpenWrt stamps
+        run: python3 scripts/toolchain-cache.py normalize
       - name: Compute exact toolchain cache key
         id: toolchain-key
         run: echo "key=$(python3 scripts/toolchain-cache.py key)" >> "$GITHUB_OUTPUT"

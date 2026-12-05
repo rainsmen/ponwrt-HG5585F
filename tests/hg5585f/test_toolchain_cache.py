@@ -47,6 +47,22 @@ class ToolchainCacheTests(unittest.TestCase):
             Path('.config').write_text('CONFIG_TEST=n\n')
             self.assertNotEqual(b, key())
 
+    def test_fresh_checkout_reproduces_openwrt_mtime_hash(self):
+        with tempfile.TemporaryDirectory() as temp, contextlib.chdir(temp):
+            subprocess.run(['git', 'init', '-q'], check=True)
+            Path('tools/example').mkdir(parents=True)
+            source = Path('tools/example/Makefile')
+            source.write_text('test')
+            subprocess.run(['git', 'add', 'tools'], check=True)
+            def inputs():
+                return subprocess.check_output(['find', 'tools', '-type', 'f', '-printf', '%p%T@\n'])
+            cache.normalize()
+            original = inputs()
+            os.utime(source, None)
+            self.assertNotEqual(original, inputs())
+            cache.normalize()
+            self.assertEqual(original, inputs())
+
     def test_release_roundtrip_and_checksum_rejection(self):
         with tempfile.TemporaryDirectory() as temp, contextlib.chdir(temp):
             remote = Path(temp) / 'remote'

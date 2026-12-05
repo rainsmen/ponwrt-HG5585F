@@ -25,6 +25,19 @@ def sha(path):
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
+def normalize():
+    # OpenWrt includes source mtimes in prepare-stamp hashes. A fresh checkout
+    # must reproduce those hashes; content changes still change our cache key.
+    files = subprocess.check_output(['git', 'ls-files', '-z', '--', *INPUTS]).split(b'\0')
+    directories = set()
+    for name in (n for n in files if n):
+        p = Path(os.fsdecode(name))
+        os.utime(p, (946684800, 946684800), follow_symlinks=False)
+        directories.update(parent for parent in p.parents if parent != Path('.'))
+    for p in sorted(directories, key=lambda p: len(p.parts), reverse=True):
+        os.utime(p, (946684800, 946684800), follow_symlinks=False)
+
+
 def fingerprint():
     digest = hashlib.sha256()
     files = subprocess.check_output(['git', 'ls-files', '-z', '--', *INPUTS]).split(b'\0')
@@ -121,11 +134,13 @@ def release_exists(repository):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=('key', 'restore', 'save'))
+    parser.add_argument('operation', choices=('key', 'normalize', 'restore', 'save'))
     parser.add_argument('--key')
     args = parser.parse_args()
     if args.operation == 'key':
         fingerprint()
+    elif args.operation == 'normalize':
+        normalize()
     else:
         if not args.key or not re.fullmatch(r'hg5585f-toolchain-v1-[0-9a-f]{64}', args.key):
             parser.error('A valid exact cache key is required')
