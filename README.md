@@ -6,8 +6,8 @@
 派生的 HG5585F 专用分支，基线为 a8429213eedf3557a43f0a17fea3b60e31058bc5。
 继承 PonWrt / ImmortalWrt 的开源基础与许可证。
 
-**只提供标准 HG5585F CT、CU 两个设备目标。GitHub Actions 当前关闭，没有发布本分支验证过的固件。**
-本轮完成源码修复和离线回归，不代表完成整机编译、刷机、OLT 互通或性能验收。
+**只提供标准 HG5585F CT、CU 两个设备目标。GitHub Actions 采用手动触发，固件发布为未经真机验收的预发布版本。**
+源码修复和自动回归不代表完成刷机、OLT 互通或性能验收；具体编译结果以对应 Actions 运行和 Release 为准。
 
 | 目标 | 型号 | 板级差异 |
 | --- | --- | --- |
@@ -29,8 +29,12 @@
 
 ## 构建与产物
 
-Actions 在仓库设置中禁用；唯一保留的 workflow 只有 workflow_dispatch，没有 push、schedule 或自动发布触发器。
-以后启用后，发布选项默认关闭，手动选择发布也只生成 prerelease。
+Actions 已获授权启用；唯一 workflow 只有 workflow_dispatch，没有 push、schedule 触发器。
+选择 publish=true 后，两版四个镜像检查和校验和复核通过才生成 prerelease。
+
+工具链采用 Actions cache 和本仓库 toolchain-cache Release 双层缓存。缓存键覆盖工具链、主机工具、内核头文件相关源码、构建脚本、最终配置、系统/编译器信息和构建路径，仅精确匹配时恢复。
+Release 缓存分卷并校验 SHA256，保存安装目录及构建状态，恢复后仍执行 make 依赖检查。首次需完整生成；不直接复用其他仓库的预编译工具链。
+工具链成功后即保存缓存，后续软件包编译失败也不丢失该阶段成果；源码下载另有 dl 缓存。
 
 在准备好 OpenWrt 构建依赖的 Linux 主机上：
 

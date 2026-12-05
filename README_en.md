@@ -7,8 +7,9 @@ based on PonWrt / ImmortalWrt. Only standard FiberHome HG5585F CT and CU image
 profiles are registered. Other devices and USB/SFP modifications are unsupported.
 Inherited generic OpenWrt sources, shared drivers and history are retained.
 
-GitHub Actions are disabled. The sole workflow is manual-only, with publishing
-disabled by default. No firmware from this branch has passed hardware validation.
+GitHub Actions are enabled for manual builds. Publishing remains opt-in and creates
+a prerelease after CT/CU image and checksum checks. No firmware from this branch
+has passed hardware validation.
 
 ## Behavior
 
@@ -32,6 +33,12 @@ Legacy checksums are migrated only when they match the backup. Missing or mismat
 configuration again to migrate. Remove legacy sysupgrade entries preserving the
 backup/restore executables before upgrading, so old scripts cannot replace fixes.
 
-Full firmware compilation, flashing, OLT interoperability and performance testing
-remain pending. Previous upstream throughput and “complete fix” claims are not
+Compilation results are recorded in the corresponding Actions run and Release.
+Flashing, OLT interoperability and performance testing remain pending. Previous upstream throughput and “complete fix” claims are not
 claims made by this fork.
+
+Toolchains are cached in Actions cache and this repository's toolchain-cache Release.
+Exact keys cover source inputs, configuration, host compiler/OS and build path.
+Release parts use SHA256 verification; restored build state still passes make
+dependency checks. The first build creates its own cache, without importing another
+repository's executable toolchain. Cache publication occurs before firmware compilation.

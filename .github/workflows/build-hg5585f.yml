@@ -1,5 +1,5 @@
 name: Build HG5585F CT and CU
-# Repository Actions are disabled. This is a manual-only recipe for later use.
+# Manual builds only; publication requires the publish input.
 on:
   workflow_dispatch:
     inputs:
@@ -16,8 +16,15 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare runner space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h .
+          free -h
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -45,12 +52,63 @@ jobs:
           python3 scripts/check-hg5585f.py --config .config --feeds
       - name: Regression checks
         run: bash scripts/test-hg5585f.sh
-      - name: Download and compile
+      - name: Compute exact toolchain cache key
+        id: toolchain-key
+        run: echo "key=$(python3 scripts/toolchain-cache.py key)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: toolchain-cache
+        with:
+          path: |
+            staging_dir/host
+            staging_dir/toolchain-*
+            build_dir/host
+            build_dir/toolchain-*
+          key: ${{ steps.toolchain-key.outputs.key }}
+      - name: Restore Release toolchain cache
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY: ${{ steps.toolchain-key.outputs.key }}
+        run: python3 scripts/toolchain-cache.py restore --key "$CACHE_KEY"
+      - name: Download sources
         run: |
-          make download -j"$(nproc)"
+          make download -j8 || make download -j2 V=s
+      - name: Build or validate tools and toolchain
+        run: |
+          make tools/install -j"$(nproc)" || make tools/install -j1 V=s
+          make toolchain/install -j"$(nproc)" || make toolchain/install -j1 V=s
+      - uses: actions/cache/save@v4
+        if: steps.toolchain-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        with:
+          path: |
+            staging_dir/host
+            staging_dir/toolchain-*
+            build_dir/host
+            build_dir/toolchain-*
+          key: ${{ steps.toolchain-key.outputs.key }}
+      - name: Back up verified toolchain to Release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY: ${{ steps.toolchain-key.outputs.key }}
+        run: python3 scripts/toolchain-cache.py save --key "$CACHE_KEY"
+      - name: Compile CT and CU firmware
+        run: |
           make -j"$(nproc)" || make -j1 V=s
       - name: Verify four images and record sources
         run: python3 scripts/check-hg5585f.py --collect bin/targets/airoha/an7581
+      - name: Preserve failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: HG5585F-build-diagnostics
+          path: |
+            logs/**
+            .config
+          include-hidden-files: true
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         with:
           name: PonWrt-HG5585F-CT-CU
@@ -73,6 +131,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          (cd output && sha256sum -c sha256sums)
           tag="hg5585f-$(date -u +%Y%m%d)-$GITHUB_RUN_NUMBER"
+          {
+            echo "HG5585F CT / CU firmware, built from $GITHUB_SHA."
+            echo
+            echo "Build: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo
+            echo "Includes CT/CU recovery and sysupgrade images, checksums, build configuration and source manifest."
+            echo "Compilation and automated checks do not replace hardware validation. This is a prerelease."
+            echo
+            cat CHANGELOG.md
+          } > release-notes.md
           gh release create "$tag" output/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --prerelease --title "PonWrt-HG5585F CT/CU $tag" --notes-file CHANGELOG.md
+            --prerelease --title "PonWrt-HG5585F CT/CU $tag" --notes-file release-notes.md
