@@ -39,6 +39,8 @@ jobs:
         with:
           path: dl
           key: hg5585f-downloads-${{ hashFiles('feeds.conf.default', 'configs/external-sources.json') }}
+          restore-keys: |
+            hg5585f-downloads-
       - name: Install locked feeds
         run: |
           ./scripts/feeds update -a
