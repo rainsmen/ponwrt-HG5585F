@@ -162,3 +162,46 @@ index dc4d4a3..5d94604 100644
      #[test]
      fn onu_identity_block_is_54_bytes_and_uses_firmware_answer() {
          let mut config = OamConfig::default();
+diff --git a/luci-app-pon/htdocs/luci-static/resources/view/pon/config.js b/luci-app-pon/htdocs/luci-static/resources/view/pon/config.js
+index 1c2d9c9..e727040 100644
+--- a/luci-app-pon/htdocs/luci-static/resources/view/pon/config.js
++++ b/luci-app-pon/htdocs/luci-static/resources/view/pon/config.js
+@@ -354,6 +354,15 @@ return view.extend({
+ 		o.depends('operator', 'ctc');
+ 		o.validate = asciiLength(1, 12);
+ 
++		o = s.taboption('identity', form.ListValue, 'onu_sn_format', _('ONU SN format'));
++		o.default = 'ctc';
++		o.rmempty = true;
++		o.depends('operator', 'ctc');
++		o.value('ctc', _('Standard CTC 2.1/3.0 (38/54 bytes)'));
++		o.value('short8', _('Compact 8-byte serial'));
++		o.value('huawei', _('Huawei 54-byte identity block'));
++		o.description = _('Wire format for CTC leaf 0xC7/0x0001 (ONU SN). Defaults to standard CTC 2.1/3.0.');
++
+ 		o = s.taboption('identity', form.Value, 'vendor_id', _('Vendor ID'));
+ 		o.rmempty = true;
+ 		o.validate = asciiLength(4, 4);
+diff --git a/luci-app-pon/po/zh_Hans/pon.po b/luci-app-pon/po/zh_Hans/pon.po
+index 8387db6..7344e37 100644
+--- a/luci-app-pon/po/zh_Hans/pon.po
++++ b/luci-app-pon/po/zh_Hans/pon.po
+@@ -1004,3 +1004,18 @@ msgstr "当前运行的 OAM 代理未上报该实际值。"
+ 
+ msgid "The port count is embedded in the 26-byte ONU capabilities attribute."
+ msgstr "端口数量嵌在 26 字节的 ONU 能力属性中上报。"
++
++msgid "ONU SN format"
++msgstr "ONU SN 格式"
++
++msgid "Standard CTC 2.1/3.0 (38/54 bytes)"
++msgstr "标准 CTC 2.1/3.0（38/54 字节）"
++
++msgid "Compact 8-byte serial"
++msgstr "精简 8 字节序列号"
++
++msgid "Huawei 54-byte identity block"
++msgstr "华为 54 字节身份信息块"
++
++msgid "Wire format for CTC leaf 0xC7/0x0001 (ONU SN). Defaults to standard CTC 2.1/3.0."
++msgstr "CTC 属性 0xC7/0x0001（ONU SN）的线缆报文格式，默认使用标准 CTC 2.1/3.0。"

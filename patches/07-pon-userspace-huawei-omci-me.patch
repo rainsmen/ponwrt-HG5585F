@@ -873,3 +873,41 @@ index 1746471..24a5b8b 100644
      ManagedEntityDefinition {
          class_id: CLASS_VENDOR_65330,
          name: "Vendor class 65330",
+diff --git a/luci-app-pon/htdocs/luci-static/resources/view/pon/config.js b/luci-app-pon/htdocs/luci-static/resources/view/pon/config.js
+index e727040..4c220aa 100644
+--- a/luci-app-pon/htdocs/luci-static/resources/view/pon/config.js
++++ b/luci-app-pon/htdocs/luci-static/resources/view/pon/config.js
+@@ -292,10 +292,17 @@ return view.extend({
+ 
+ 		o = s.taboption('compatibility', form.ListValue, 'omcc_version', _('OMCC version'));
+ 		o.value('0xb0', '0xb0');
++		o.value('0xb1', '0xb1');
++		o.value('0xb2', '0xb2');
++		o.value('0xb3', '0xb3');
++		o.value('0xa0', '0xa0');
++		o.value('0xa1', '0xa1');
++		o.value('0xa2', '0xa2');
++		o.value('0xa3', '0xa3');
+ 		o.value('0x86', '0x86');
+ 		o.default = '0xb0';
+ 		o.rmempty = false;
+-		o.description = _('If the ONU cannot register with a Huawei OLT, try OMCC version 0x86.');
++		o.description = _('OMCC version advertised to the OLT. Try 0x86, 0xa0-0xa3, or 0xb1-0xb3 if the ONU cannot register.');
+ 
+ 		o = s.taboption('compatibility', form.Flag, 'alcl_hgu', _('ALCL HGU port layout'));
+ 		o.default = '0';
+diff --git a/luci-app-pon/po/zh_Hans/pon.po b/luci-app-pon/po/zh_Hans/pon.po
+index 7344e37..25eb2a8 100644
+--- a/luci-app-pon/po/zh_Hans/pon.po
++++ b/luci-app-pon/po/zh_Hans/pon.po
+@@ -951,8 +951,8 @@ msgstr "项目源码："
+ msgid "OMCC version"
+ msgstr "OMCC 版本"
+ 
+-msgid "If the ONU cannot register with a Huawei OLT, try OMCC version 0x86."
+-msgstr "使用华为 OLT 且 ONU 无法注册上线时，建议尝试 OMCC 版本 0x86。"
++msgid "OMCC version advertised to the OLT. Try 0x86, 0xa0-0xa3, or 0xb1-0xb3 if the ONU cannot register."
++msgstr "向 OLT 通告的 OMCC 版本。若 ONU 无法注册上线，可尝试 0x86、0xa0-0xa3 或 0xb1-0xb3。"
+ 
+ msgid "Disable enhanced security (Class 332)"
+ msgstr "禁用增强安全（Class 332）"
