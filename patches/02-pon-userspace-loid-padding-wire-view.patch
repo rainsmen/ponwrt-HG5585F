@@ -1,45 +1,13 @@
-From f01d709f743c44db96fdb5d73a613c63a88c539b Mon Sep 17 00:00:00 2001
-From: NNdroid <99177648+NNdroid@users.noreply.github.com>
-Date: Wed, 11 Nov 2026 13:28:21 +0800
-Subject: [PATCH] pon: local ONU identity tooling and a one-shot line re-open
-
-Collapse the fork-only commits on top of pbs05/openwrt-pon-userspace into a single delta. Only the fork delta changes: the resulting tree is identical to the pre-squash tip, and the intermediate revert pair that cancelled itself out is gone.
-
-- luci-app-pon: report the CTC ONU serial number and the LOID bytes actually sent on the wire, expose the LOID padding on either side of the field, and allow the PON MAC to be overridden.
-- airoha-pon-daemons: thread those identity overrides through the OAM and OMCI configuration and fill the 24-byte LOID field through one helper so the reported and transmitted bytes cannot disagree.
-- airoha-ponctl: add /etc/init.d/pon-reopen, a one-shot service that re-opens the line once after boot when the EPON front end comes up dark.
----
- airoha-pon-daemons/Makefile                   |   2 +-
- airoha-pon-daemons/src/src/config.rs          |  72 ++++++++++
- airoha-pon-daemons/src/src/oam/config.rs      |  34 +++--
- airoha-pon-daemons/src/src/oam/control.rs     | 110 ++++++++++++++-
- airoha-pon-daemons/src/src/oam/ctc.rs         |  57 ++++++--
- airoha-pon-daemons/src/src/oam/mod.rs         |   2 +
- airoha-pon-daemons/src/src/omci/config.rs     |  29 +++-
- airoha-pon-daemons/src/src/omci/mib.rs        |   5 +-
- airoha-ponctl/Makefile                        |   5 +-
- airoha-ponctl/files/pon-reopen                | 127 ++++++++++++++++++
- airoha-ponctl/files/pon-reopen.init           |  18 +++
- airoha-ponctl/files/pon.config                |  11 ++
- airoha-ponctl/files/pon.init                  |  23 +++-
- luci-app-pon/Makefile                         |   2 +-
- .../luci-static/resources/view/pon/config.js  | 120 ++++++++++++++++-
- .../luci-static/resources/view/pon/status.js  |  23 +++-
- luci-app-pon/po/zh_Hans/pon.po                |  57 ++++++++
- 17 files changed, 659 insertions(+), 38 deletions(-)
- create mode 100644 airoha-ponctl/files/pon-reopen
- create mode 100644 airoha-ponctl/files/pon-reopen.init
-
 diff --git a/airoha-pon-daemons/Makefile b/airoha-pon-daemons/Makefile
-index 0f7104e..0b84ba7 100644
+index 68ac63a..77f037e 100644
 --- a/airoha-pon-daemons/Makefile
 +++ b/airoha-pon-daemons/Makefile
 @@ -4,7 +4,7 @@ include $(TOPDIR)/rules.mk
  
  PKG_NAME:=airoha-pon-daemons
  PKG_VERSION:=0.3.0
--PKG_RELEASE:=2
-+PKG_RELEASE:=3
+-PKG_RELEASE:=5
++PKG_RELEASE:=6
  PKG_URL:=https://github.com/pbs05/openwrt-pon-userspace/tree/main/airoha-pon-daemons
  
  PKG_LICENSE:=GPL-2.0-only
@@ -134,7 +102,7 @@ index 2e8758e..c166a76 100644
      fn parses_named_sections_and_quoted_values() {
          let config = PonConfig::parse(
 diff --git a/airoha-pon-daemons/src/src/oam/config.rs b/airoha-pon-daemons/src/src/oam/config.rs
-index 04a4c0b..20ae15c 100644
+index f4f3021..f2f4c81 100644
 --- a/airoha-pon-daemons/src/src/oam/config.rs
 +++ b/airoha-pon-daemons/src/src/oam/config.rs
 @@ -2,7 +2,7 @@
@@ -153,26 +121,26 @@ index 04a4c0b..20ae15c 100644
 +    /// CTC AUTH_RESPONSE has always right aligned the LOID; keep that default.
 +    pub loid_padding: LoidPadding,
      pub ge_ports: u8,
- }
- 
-@@ -36,6 +38,7 @@ impl Default for OamConfig {
+     /// Region/area code carried in the 54-byte CTC identity block.
+     pub region_code: Vec<u8>,
+@@ -50,6 +52,7 @@ impl Default for OamConfig {
              chipset_id: [0x00, 0x00, 0x75, 0x81, 0x00, 0x00, 0x00, 0x00],
              loid: Vec::new(),
              loid_password: Vec::new(),
 +            loid_padding: LoidPadding::Leading,
              ge_ports: 1,
-         }
-     }
-@@ -84,6 +87,8 @@ impl OamConfig {
-                 io::Error::new(io::ErrorKind::InvalidData, "ge_ports must be an integer")
-             })?;
+             region_code: Vec::new(),
+             auth_info: [0; 10],
+@@ -129,6 +132,8 @@ impl OamConfig {
+         {
+             config.huawei_compat = matches!(value, "1" | "true" | "yes" | "on");
          }
 +        config.loid_padding =
 +            LoidPadding::from_option(section.option("loid_padding"), config.loid_padding);
  
          config.validate()?;
          Ok(config)
-@@ -117,13 +122,6 @@ pub fn fixed_width(value: &[u8], width: usize) -> Vec<u8> {
+@@ -174,13 +179,6 @@ pub fn fixed_width(value: &[u8], width: usize) -> Vec<u8> {
      output
  }
  
@@ -186,7 +154,7 @@ index 04a4c0b..20ae15c 100644
  fn string_value(value: &[u8], key: &str) -> io::Result<String> {
      String::from_utf8(value.to_vec()).map_err(|_| {
          io::Error::new(
-@@ -199,6 +197,26 @@ mod tests {
+@@ -256,6 +254,26 @@ mod tests {
          assert!(parse_hex_array::<8>(b"01f2cce4010c06zz", "chipset_id").is_err());
      }
  
@@ -377,7 +345,7 @@ index 3cbb2bd..bc1b6ba 100644
 +    fn identity_field_json_reports_wire_bytes_and_sent_flag() {
 +        assert_eq!(
 +            identity_field_json(b"AN7581", b"AN7581\0\0", true),
-+            "{\"text\":\"AN7581\",\"wire\":\"414e3738310000\",\"sent\":true}"
++            "{\"text\":\"AN7581\",\"wire\":\"414e373538310000\",\"sent\":true}"
 +        );
 +        assert_eq!(
 +            identity_field_json(b"", &[0; 4], false),
@@ -386,12 +354,12 @@ index 3cbb2bd..bc1b6ba 100644
 +    }
 +}
 diff --git a/airoha-pon-daemons/src/src/oam/ctc.rs b/airoha-pon-daemons/src/src/oam/ctc.rs
-index b029304..cb213bb 100644
+index c0e6397..dc4d4a3 100644
 --- a/airoha-pon-daemons/src/src/oam/ctc.rs
 +++ b/airoha-pon-daemons/src/src/oam/ctc.rs
 @@ -2,7 +2,8 @@
  
- use std::collections::BTreeSet;
+ use std::collections::{BTreeMap, BTreeSet};
  
 -use super::config::{fixed_width, fixed_width_right, OamConfig};
 +use super::config::{fixed_width, OamConfig};
@@ -399,30 +367,39 @@ index b029304..cb213bb 100644
  use crate::wire::{Reader, Writer};
  
  const INFO_TYPE_ORGANIZATION_SPECIFIC: u8 = 0xfe;
-@@ -40,6 +41,22 @@ const SET_OK: u8 = 0x80;
- const BAD_PARAMETERS: u8 = 0x86;
- const NO_RESOURCE: u8 = 0x87;
+@@ -50,6 +51,31 @@ const NO_RESOURCE: u8 = 0x87;
+ 
+ const MAX_VLAN_OBJECTS: usize = 32;
  
 +/// Exact bytes returned to the OLT for the CTC ONU SN attribute (0xC7/0x0001).
 +/// The Get Response and the control status share this function, so the LuCI
 +/// page reports the value really put on the wire: zero padding, the parent
 +/// interface MAC, and the CTC 3.0 extension decided at runtime.
-+pub fn onu_sn(config: &OamConfig, source_mac: [u8; 6], selected_version: Option<u8>) -> Vec<u8> {
-+    let mut value = fixed_width(&config.vendor_id, 4);
-+    value.extend_from_slice(&fixed_width(&config.model, 4));
-+    value.extend_from_slice(&source_mac);
-+    value.extend_from_slice(&fixed_width(&config.hardware_version, 8));
-+    value.extend_from_slice(&fixed_width(&config.software_version, 16));
-+    if selected_version.unwrap_or(0) >= 0x30 {
-+        value.extend_from_slice(&fixed_width(&config.equipment_id, 16));
++pub fn onu_sn(config: &OamConfig, source_mac: [u8; 6], _selected_version: Option<u8>) -> Vec<u8> {
++    if let Some(block) = config.identity_block.as_ref() {
++        return block.to_vec();
 +    }
++    if !config.huawei_compat {
++        return config.onu_serial(source_mac).to_vec();
++    }
++    // Huawei CTC OLTs expect the 54-byte identity block:
++    // SN(8) MAC(6) pad(2) HW(6) pad(3) SW(13) pad(2) region(14).
++    let mut value = Vec::with_capacity(54);
++    value.extend_from_slice(&config.onu_serial(source_mac));
++    value.extend_from_slice(&source_mac);
++    value.extend_from_slice(&[0, 0]);
++    value.extend_from_slice(&fixed_width(&config.hardware_version, 6));
++    value.extend_from_slice(&[0, 0, 0]);
++    value.extend_from_slice(&fixed_width(&config.software_version, 13));
++    value.extend_from_slice(&[0, 0]);
++    value.extend_from_slice(&fixed_width(&config.region_code, 14));
 +    value
 +}
 +
  #[derive(Clone, Copy, Debug, Eq, PartialEq)]
  enum DiscoveryState {
      PassiveWait,
-@@ -285,8 +302,9 @@ impl CtcSession {
+@@ -328,8 +354,9 @@ impl CtcSession {
                  if auth_type == AUTH_TYPE_LOID_PASSWORD {
                      response.be16(0x0025);
                      response.u8(AUTH_TYPE_LOID_PASSWORD);
@@ -434,24 +411,33 @@ index b029304..cb213bb 100644
                      response.bytes(&fixed_width(&config.loid_password, 12));
                  } else {
                      response.be16(2);
-@@ -469,15 +487,7 @@ impl CtcSession {
+@@ -512,24 +539,7 @@ impl CtcSession {
  
          match leaf {
              LEAF_ONU_SN if object.is_none() => {
--                let mut value = fixed_width(&config.vendor_id, 4);
--                value.extend_from_slice(&fixed_width(&config.model, 4));
--                value.extend_from_slice(&source_mac);
--                value.extend_from_slice(&fixed_width(&config.hardware_version, 8));
--                value.extend_from_slice(&fixed_width(&config.software_version, 16));
--                if self.selected_version.unwrap_or(0) >= 0x30 {
--                    value.extend_from_slice(&fixed_width(&config.equipment_id, 16));
+-                if let Some(block) = config.identity_block.as_ref() {
+-                    return Ok(block.to_vec());
 -                }
+-                if !config.huawei_compat {
+-                    return Ok(config.onu_serial(source_mac).to_vec());
+-                }
+-                // Huawei CTC OLTs expect the 54-byte identity block:
+-                // SN(8) MAC(6) pad(2) HW(6) pad(3) SW(13) pad(2) region(14).
+-                let mut value = Vec::with_capacity(54);
+-                value.extend_from_slice(&config.onu_serial(source_mac));
+-                value.extend_from_slice(&source_mac);
+-                value.extend_from_slice(&[0, 0]);
+-                value.extend_from_slice(&fixed_width(&config.hardware_version, 6));
+-                value.extend_from_slice(&[0, 0, 0]);
+-                value.extend_from_slice(&fixed_width(&config.software_version, 13));
+-                value.extend_from_slice(&[0, 0]);
+-                value.extend_from_slice(&fixed_width(&config.region_code, 14));
 -                Ok(value)
 +                Ok(onu_sn(config, source_mac, self.selected_version))
              }
              LEAF_FIRMWARE_VERSION if object.is_none() => {
-                 Ok(config.firmware_version.iter().copied().take(127).collect())
-@@ -635,7 +645,7 @@ fn format_variable_event(
+                 if config.huawei_compat {
+@@ -717,7 +727,7 @@ fn format_variable_event(
      )
  }
  
@@ -460,9 +446,9 @@ index b029304..cb213bb 100644
      use std::fmt::Write as _;
  
      let mut output = String::with_capacity(value.len() * 2);
-@@ -716,4 +726,25 @@ mod tests {
-         );
-         assert_eq!(session.unsupported_requests, 1);
+@@ -914,4 +924,25 @@ mod tests {
+         assert_eq!(&value[25..38], b"V3R016C10S135");
+         assert_eq!(&value[40..54], b"TEST_REGION_01");
      }
 +
 +    #[test]
@@ -487,10 +473,10 @@ index b029304..cb213bb 100644
 +    }
  }
 diff --git a/airoha-pon-daemons/src/src/oam/mod.rs b/airoha-pon-daemons/src/src/oam/mod.rs
-index aa7dfd6..f47b9a1 100644
+index e06f2cc..830cb29 100644
 --- a/airoha-pon-daemons/src/src/oam/mod.rs
 +++ b/airoha-pon-daemons/src/src/oam/mod.rs
-@@ -40,6 +40,8 @@ pub fn run_agent(interface: &str, config: OamConfig, control_socket: &Path) -> i
+@@ -46,6 +46,8 @@ pub fn run_agent(
          &config.operator,
          !config.loid.is_empty(),
          ctc.snapshot(),
@@ -500,7 +486,7 @@ index aa7dfd6..f47b9a1 100644
      let _control_server = start_server(control_socket, status.clone())?;
      let mut receive_buffer = [0u8; RECEIVE_BUFFER_LEN];
 diff --git a/airoha-pon-daemons/src/src/omci/config.rs b/airoha-pon-daemons/src/src/omci/config.rs
-index 28c9f8c..cfd72a1 100644
+index 3452543..9d0adbe 100644
 --- a/airoha-pon-daemons/src/src/omci/config.rs
 +++ b/airoha-pon-daemons/src/src/omci/config.rs
 @@ -1,6 +1,6 @@
@@ -511,7 +497,7 @@ index 28c9f8c..cfd72a1 100644
  
  #[derive(Clone, Debug)]
  pub struct IdentityConfig {
-@@ -14,6 +14,8 @@ pub struct IdentityConfig {
+@@ -15,6 +15,8 @@ pub struct IdentityConfig {
      pub software_version: Vec<u8>,
      pub loid: Vec<u8>,
      pub loid_password: Vec<u8>,
@@ -520,7 +506,7 @@ index 28c9f8c..cfd72a1 100644
      pub operator_id: Vec<u8>,
      pub serial_number: Vec<u8>,
  }
-@@ -30,6 +32,7 @@ impl Default for IdentityConfig {
+@@ -32,6 +34,7 @@ impl Default for IdentityConfig {
              software_version: b"OpenWrt".to_vec(),
              loid: Vec::new(),
              loid_password: Vec::new(),
@@ -528,7 +514,7 @@ index 28c9f8c..cfd72a1 100644
              operator_id: b"CTC".to_vec(),
              serial_number: Vec::new(),
          }
-@@ -71,6 +74,8 @@ impl IdentityConfig {
+@@ -74,6 +77,8 @@ impl IdentityConfig {
                  *destination = value.as_bytes().to_vec();
              }
          }
@@ -537,7 +523,7 @@ index 28c9f8c..cfd72a1 100644
  
          config
      }
-@@ -164,6 +169,28 @@ mod tests {
+@@ -167,6 +172,28 @@ mod tests {
          assert!(identity.loid.is_empty());
      }
  
@@ -567,7 +553,7 @@ index 28c9f8c..cfd72a1 100644
      fn compatibility_options_select_the_omcc_profile() {
          let config = PonConfig::parse(
 diff --git a/airoha-pon-daemons/src/src/omci/mib.rs b/airoha-pon-daemons/src/src/omci/mib.rs
-index 56e3c6c..e40d272 100644
+index 43037fb..3dbc098 100644
 --- a/airoha-pon-daemons/src/src/omci/mib.rs
 +++ b/airoha-pon-daemons/src/src/omci/mib.rs
 @@ -17,6 +17,7 @@ use super::provisioning::{
@@ -578,7 +564,7 @@ index 56e3c6c..e40d272 100644
  
  #[allow(unused_imports)]
  pub use super::schema::{
-@@ -308,7 +309,7 @@ impl Mib {
+@@ -309,7 +310,7 @@ impl Mib {
              .read_write(7, vec![0])
              .read_only(8, vec![0])
              .read_only(9, vec![0])
@@ -587,7 +573,7 @@ index 56e3c6c..e40d272 100644
              .read_only(11, fixed_width(&identity.loid_password, 12))
              .read_write(12, vec![0])
              .read_only(13, vec![0]);
-@@ -377,7 +378,7 @@ impl Mib {
+@@ -393,7 +394,7 @@ impl Mib {
  
          let ctc_auth = ManagedEntity::default()
              .read_only(1, fixed_width(&identity.operator_id, 4))
@@ -860,20 +846,20 @@ index 7d3b176..9131de4 100755
  	[ -n "$registration" ] || registration=default
  
 diff --git a/luci-app-pon/Makefile b/luci-app-pon/Makefile
-index 832ae3d..1ca7e5d 100644
+index aba8cdd..aa2c1f3 100644
 --- a/luci-app-pon/Makefile
 +++ b/luci-app-pon/Makefile
 @@ -7,7 +7,7 @@ LUCI_URL:=https://github.com/pbs05/openwrt-pon-userspace/tree/main/luci-app-pon
  LUCI_DEPENDS:=+luci-base +airoha-ponctl +airoha-pond \
  	+mtd +ubi-utils +nand-utils +jshn +jsonfilter
  PKG_VERSION:=0.1.0
--PKG_RELEASE:=3
-+PKG_RELEASE:=4
+-PKG_RELEASE:=6
++PKG_RELEASE:=7
  
  PKG_LICENSE:=Apache-2.0 GPL-2.0-only
  
 diff --git a/luci-app-pon/htdocs/luci-static/resources/view/pon/config.js b/luci-app-pon/htdocs/luci-static/resources/view/pon/config.js
-index b5ab038..3424bb5 100644
+index 70e497f..1c2d9c9 100644
 --- a/luci-app-pon/htdocs/luci-static/resources/view/pon/config.js
 +++ b/luci-app-pon/htdocs/luci-static/resources/view/pon/config.js
 @@ -43,6 +43,24 @@ function validateSerialNumber(sectionId, value) {
@@ -1019,7 +1005,7 @@ index b5ab038..3424bb5 100644
  		o = s.taboption('authentication', form.Value, 'loid_password', _('LOID password'));
  		o.password = true;
  		o.rmempty = true;
-@@ -246,6 +331,18 @@ return view.extend({
+@@ -250,6 +335,18 @@ return view.extend({
  		o.rmempty = true;
  		o.depends('operator', 'ctc');
  		o.validate = asciiLength(1, 24);
@@ -1038,7 +1024,7 @@ index b5ab038..3424bb5 100644
  
  		o = s.taboption('authentication', form.Value, 'loid_password', _('LOID password'));
  		o.password = true;
-@@ -256,34 +353,43 @@ return view.extend({
+@@ -260,34 +357,43 @@ return view.extend({
  		o = s.taboption('identity', form.Value, 'vendor_id', _('Vendor ID'));
  		o.rmempty = true;
  		o.validate = asciiLength(4, 4);
@@ -1126,7 +1112,7 @@ index 0a1941a..400ceed 100644
  			row(_('LOID authentication'), displayAuthentication(values.authentication_status)),
  			row(_('CTC VLAN mode'), displayVlanMode(values.vlan_mode)),
 diff --git a/luci-app-pon/po/zh_Hans/pon.po b/luci-app-pon/po/zh_Hans/pon.po
-index dd6062e..b2142f6 100644
+index 62fbd5a..8387db6 100644
 --- a/luci-app-pon/po/zh_Hans/pon.po
 +++ b/luci-app-pon/po/zh_Hans/pon.po
 @@ -172,6 +172,18 @@ msgstr "已配置 LOID"
@@ -1164,10 +1150,10 @@ index dd6062e..b2142f6 100644
  msgid "Received OAM messages"
  msgstr "OAM 接收报文"
  
-@@ -941,3 +962,39 @@ msgstr "Alloc-ID 等待超时"
+@@ -947,3 +968,39 @@ msgstr "光模块"
  
- msgid "Seconds a data path may wait for PLOAM to assign its Alloc-ID before it is reported as failed. The ONU keeps waiting afterwards; 0 disables the timeout."
- msgstr "数据通道等待 PLOAM 分配 Alloc-ID 的秒数，超过后报告失败。之后 ONU 仍会继续等待；0 表示不超时。"
+ msgid "ALCL HGU port layout"
+ msgstr "ALCL HGU 端口布局"
 +
 +msgid "Use six colon-separated hexadecimal bytes, e.g. 00:11:22:33:44:55."
 +msgstr "请使用 6 个以冒号分隔的十六进制字节，例如 00:11:22:33:44:55。"

@@ -1,5 +1,26 @@
 # PonWrt-HG5585F 变更记录
 
+## 2026-12-25 · 上游基线同步、PON 互通与 mt76/NPU 三重防护升级（待编译/真机验收）
+
+### 核心基线与系统安全/网络同步
+
+- OpenWrt / Airoha 基础同步至 `pbs05/ponwrt` `22ef18f9`（Linux `6.18.67`），纳入 BBRv3/switchdev 适配、5 项 Airoha 核心修复（`999`/`999-01..04`）、PPE/QDMA 修复（`998-03`/`998-04`/`998-13`），并纳入 4 项 AN7581 硬件/NAND 修复：`998-05`（PCS 错误上报）、`998-06`（HSGMII 2500Base-X RX lock 恢复）、`998-15`（PPE0/PPE1 同步 MTU 与 UPDMEM）及 `902`（SkyHigh SPI-NAND ready bit 规避）。
+- 同步 OpenWrt `2026-12-23`（`69400810`）核心安全与网络组件：`ustream-ssl`（保留 `libustream-openssl` 为默认变体）、`procd`、`netifd`（保留 `100-system-linux` 补丁）、`dnsmasq`（同步配套 `network.sh`）及 `iw`；核对保留 `openssl 3.5.10`、`dropbear 2026.95`、`odhcp6c`、`ucode` 及 `cli` EOF 修复。
+- `firewall4` 维持 `2026-10-29`（`e6f600c4` 及现有 `001..004` 补丁）以保持 fullcone 补丁兼容；`packages`/`luci`/`routing`/`telephony`/`video` 与 `footstrap` 维持原锁定提交。
+- 保留全部本地加固：只保留标准 HG5585F CT/CU 目标、CT USB 2.0 PHY 锁定、MAC NVMEM `#nvmem-cell-cells = <1>` 声明、`platform.sh` UBI 卷与 variant 校验、`997` NPU mailbox 故障隔离及只读版 `998-14` IPv6 WED / 桥接 SMAC 修复；未引入激进中断亲和性、调优热插拔与无锁 UPDMEM 写入。
+
+### 方案 A：PON 驱动与用户态守护进程升级
+
+- `pon_drivers` 升级至 `bea1486fc63c4ad4c381fb179848b64b1a64e04b`，重基于当前基线适配 `01-pon-drivers-epon-laser-recovery.patch`（保留上游 `airoha_xpon_epon_arm_tx` 与 `AIROHA_XPON_RESTART_MBI_OVERRUN`），新增 `05-pon-drivers-xgpon-o5-ranging-ack-fix.patch`（XG-PON O5 `CUR_PIK_INDEX` 刷新与 `TX_SYNC_READY` 等待）。
+- `pon_userspace` 升级至 `c5c145a5dd551d78ae6384627b3257d3809ffdff`，重基于当前基线适配 `02-pon-userspace-loid-padding-wire-view.patch`，保留 `03`，新增 `06-pon-userspace-ctc-onu-sn-default.patch`（默认恢复标准 CTC 2.1/3.0 38/54 字节 `LEAF_ONU_SN` 并提供 `onu_sn_format` 选择）与 `07-pon-userspace-huawei-omci-me.patch`（华为 MA5800 扩展 OMCI `CREATE`、G.988 PM ME、非通告 ME 350/373 及 `omcc_version` 控制）。
+
+### 方案 B：mt76 与 MT7916 NPU 三重防护固件流水线
+
+- `package/kernel/mt76` 切换为 `pbs05/mt76`（`5971819bec208570ae56cb391b5a9ee3a2d89101`），引入 `138`（上游 SER/PS/MT7916 CCA/mutex 修复）并重新锚定 `136-mt7915-quarantine-hg5585f-npu-rx.patch`（维持 HG5585F CT/CU 的 NPU RX 隔离，同时默认关闭 `npu_intra_bss_offload` 与 `npu_fast_flag`）。
+- `package/firmware/airoha-en7581-mt7916-npu-firmware` 升级为 `pbs05 #140` 原厂 98K 固件、构建期三重防护脚本（`tdma_length_guard.py`、`pipeline_order.py`、`tdma_enqueue_lock.py`）与无 `assert` 校验脚本 `verify_npu_firmware.py`（固定校验原厂固件、`data.bin` 与三重防护输出 SHA256），并在 `configs/release.config` 中启用全部三项 `CONFIG_AIROHA_MT7916_*` 构建开关。
+
+验证结果与待验证项见 `docs/validation.md`。本次尚未执行完整固件编译与真机刷写验证。
+
 ## 2026-12-05 · 启用手动云编译与工具链缓存
 
 - 经授权启用 Actions，同时编译 CT/CU，产物检查成功后按输入选项发布预发布 Release。

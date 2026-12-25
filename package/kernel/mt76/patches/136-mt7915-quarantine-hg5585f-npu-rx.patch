@@ -2,26 +2,50 @@ Subject: [PATCH] mt7915: keep HG5585F on host RX until NPU recovery and replay a
 
 --- a/mt7915/npu.c
 +++ b/mt7915/npu.c
-@@ -426,7 +426,7 @@
- static bool npu_fast_flag;
- module_param(npu_fast_flag, bool, 0444);
+@@ -117,7 +117,7 @@
+ static DEFINE_SPINLOCK(mt7915_intra_lock);
+ static LIST_HEAD(mt7915_intra_devices);
+ static atomic64_t mt7915_intra_generation = ATOMIC64_INIT(0);
+-static bool npu_intra_bss_offload = true;
++static bool npu_intra_bss_offload;
+ 
+ static int mt7915_intra_set(const char *value, const struct kernel_param *param)
+ {
+@@ -125,6 +125,10 @@
+ 	bool enabled;
+ 	int err;
+ 
++	if (of_machine_is_compatible("fiberhome,hg5585f-ct") ||
++	    of_machine_is_compatible("fiberhome,hg5585f-cu"))
++		return -EOPNOTSUPP;
++
+ 	err = kstrtobool(value, &enabled);
+ 	if (err)
+ 		return err;
+@@ -584,10 +588,10 @@
+ MODULE_PARM_DESC(npu_enable,
+ 		 "Enable the Airoha NPU Wi-Fi RX offload path (default: 1)");
+ 
+-static bool npu_fast_flag = true;
++static bool npu_fast_flag;
+ module_param(npu_fast_flag, bool, 0644);
  MODULE_PARM_DESC(npu_fast_flag,
 -		 "Enable 98K NPU 5GHz dual-core fast pipeline (default: 1)");
 +		 "Enable 98K NPU 5GHz dual-core fast pipeline (default: 0)");
  
- int mt7915_npu_init(struct mt7915_dev *dev)
- {
-@@ -439,6 +439,13 @@
- 	bool is_98k;
+ static bool npu_fin_relearn;
+ module_param(npu_fin_relearn, bool, 0644);
+@@ -605,6 +609,13 @@
  	u8 queue;
  	int i, j, err;
-+
+ 
 +	/* No verified DMA-drain/replay contract for the HG5585F 98K firmware.
 +	 * Return before publishing any RX/BA addresses; dma_init keeps WED.
 +	 */
 +	if (of_machine_is_compatible("fiberhome,hg5585f-ct") ||
 +	    of_machine_is_compatible("fiberhome,hg5585f-cu"))
 +		return -EOPNOTSUPP;
- 
- 	if (!npu_enable)
++
+ 	if (!npu_enable || !mt7915_has_airoha_offload(dev))
  		return -EOPNOTSUPP;
+ 

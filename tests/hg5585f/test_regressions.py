@@ -8,7 +8,6 @@ import re
 from unittest import mock
 from pathlib import Path
 import shutil
-import struct
 import subprocess
 import sys
 import tarfile
@@ -27,32 +26,61 @@ def module(path, name):
 class FirmwareTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.patcher = module(FW / 'patch_tdma_lock.py', 'patcher')
-        cls.data = (FW / 'files/en7581_MT7916_npu_rv32.bin').read_bytes()
+        cls.verifier = module(FW / 'tools/verify_npu_firmware.py', 'verify_npu_firmware')
+        cls.length_guard = module(FW / 'tools/tdma_length_guard.py', 'tdma_length_guard')
+        cls.pipeline_order = module(FW / 'tools/pipeline_order.py', 'pipeline_order')
+        cls.enqueue_lock = module(FW / 'tools/tdma_enqueue_lock.py', 'tdma_enqueue_lock')
+        cls.stock_path = FW / 'files/en7581_MT7916_npu_rv32.bin'
+        cls.data_path = FW / 'files/en7581_MT7916_npu_data.bin'
+        cls.stock = cls.stock_path.read_bytes()
+        cls.data = cls.data_path.read_bytes()
+        cls.guarded = cls.enqueue_lock.serialize_enqueue(
+            cls.pipeline_order.fix_order(cls.length_guard.guard(cls.stock))
+        )
 
-    def test_good_and_reconstructed_input(self):
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.patcher.verify_patched(self.data)
-            with tempfile.TemporaryDirectory() as d:
-                source, dest = Path(d)/'in', Path(d)/'out'
-                raw = bytearray(self.data[:self.patcher.ORIG_SIZE])
-                struct.pack_into('<I', raw, self.patcher.CALL_SITE_OFF, self.patcher.ORIG_CALL_INSN)
-                struct.pack_into('<I', raw, self.patcher.DOORBELL_SITE_OFF, self.patcher.ORIG_DOORBELL_INSN)
-                source.write_bytes(raw)
-                self.patcher.patch_firmware(source, dest)
-                self.assertEqual(dest.read_bytes(), self.data)
+    def test_three_guard_pipeline_and_pinned_hashes(self):
+        self.verifier.verify_firmware(self.stock_path, self.data_path)
+        self.assertEqual(len(self.guarded), self.verifier.GUARDED_SIZE)
+        self.assertEqual(hashlib.sha256(self.guarded).hexdigest(), self.verifier.GUARDED_SHA256)
+        with tempfile.TemporaryDirectory() as d:
+            guarded_path = Path(d) / 'en7581_MT7916_npu_rv32.bin'
+            with contextlib.redirect_stdout(io.StringIO()):
+                guarded_path.write_bytes(self.guarded)
+            self.verifier.verify_firmware(self.stock_path, self.data_path, guarded_path)
 
     def test_corruption_any_region(self):
-        for offset in [0x100, 0x5bfa, 0xa8e6, 0x18000, 0x3f018, 0x3f068, len(self.data)-1]:
-            with self.subTest(offset=offset):
-                bad = bytearray(self.data); bad[offset] ^= 1
-                with self.assertRaises(ValueError): self.patcher.verify_patched(bad)
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            bad_stock = root / 'stock.bin'
+            bad_data = root / 'data.bin'
+            bad_guarded = root / 'guarded.bin'
+
+            stock_mut = bytearray(self.stock); stock_mut[0x100] ^= 1
+            bad_stock.write_bytes(stock_mut)
+            with self.assertRaises(ValueError):
+                self.verifier.verify_firmware(bad_stock, self.data_path)
+
+            data_mut = bytearray(self.data); data_mut[0x100] ^= 1
+            bad_data.write_bytes(data_mut)
+            with self.assertRaises(ValueError):
+                self.verifier.verify_firmware(self.stock_path, bad_data)
+
+            for offset in [0x100, 0x5b50, 0x5bfa, 0x7ff8, 0x8dbe, 0xa8e6, 0x18000, 0x3f018, len(self.guarded) - 1]:
+                with self.subTest(offset=offset):
+                    mut = bytearray(self.guarded); mut[offset] ^= 1
+                    bad_guarded.write_bytes(mut)
+                    with self.assertRaises(ValueError):
+                        self.verifier.verify_firmware(self.stock_path, self.data_path, bad_guarded)
 
     def test_python_optimized_still_rejects(self):
         with tempfile.TemporaryDirectory() as d:
-            bad = bytearray(self.data); bad[0x3f018:0x3f01c] = bytes(4)
-            path = Path(d)/'bad'; path.write_bytes(bad)
-            result = subprocess.run([sys.executable, '-O', str(FW/'patch_tdma_lock.py'), '--verify', '-i', str(path)], capture_output=True)
+            bad = bytearray(self.guarded); bad[0x3f018:0x3f01c] = bytes(4)
+            bad_path = Path(d) / 'bad.bin'; bad_path.write_bytes(bad)
+            result = subprocess.run(
+                [sys.executable, '-O', str(FW / 'tools/verify_npu_firmware.py'),
+                 '--stock', str(self.stock_path), '--data', str(self.data_path), '--guarded', str(bad_path)],
+                capture_output=True,
+            )
             self.assertNotEqual(result.returncode, 0)
 
 class BuildTests(unittest.TestCase):
@@ -103,6 +131,17 @@ class BuildTests(unittest.TestCase):
             self.assertEqual((p/'example').read_text(),'new\n')
             (p/'example').write_text('conflict\n')
             self.assertNotEqual(subprocess.run(cmd,capture_output=True).returncode,0)
+
+            s=Path(d)/'stacked';s.mkdir();subprocess.run(['git','init','-q',str(s)],check=True)
+            (s/'example').write_text('old\n')
+            p1=Path(d)/'p1.patch';p1.write_text('--- a/example\n+++ b/example\n@@ -1 +1 @@\n-old\n+mid\n')
+            p2=Path(d)/'p2.patch';p2.write_text('--- a/example\n+++ b/example\n@@ -1 +1 @@\n-mid\n+new\n')
+            scmd=['bash',str(ROOT/'scripts/apply-required-patch.sh'),str(s),str(p1),str(p2)]
+            for _ in range(2): subprocess.run(scmd,check=True,capture_output=True)
+            self.assertEqual((s/'example').read_text(),'new\n')
+            (s/'example').write_text('conflict\n')
+            self.assertNotEqual(subprocess.run(scmd,capture_output=True).returncode,0)
+            self.assertEqual((s/'example').read_text(),'conflict\n')
 
 class BackupTests(unittest.TestCase):
     @classmethod

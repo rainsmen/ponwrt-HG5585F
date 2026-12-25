@@ -1,0 +1,164 @@
+diff --git a/airoha-pon-daemons/src/src/oam/config.rs b/airoha-pon-daemons/src/src/oam/config.rs
+index f2f4c81..4c93724 100644
+--- a/airoha-pon-daemons/src/src/oam/config.rs
++++ b/airoha-pon-daemons/src/src/oam/config.rs
+@@ -4,6 +4,29 @@ use std::io;
+ 
+ use crate::config::{LoidPadding, Section};
+ 
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum OnuSnFormat {
++    /// Standard CTC 2.1 (38-byte) / CTC 3.0 (54-byte) composite ONU SN block:
++    /// vendor_id(4) + model(4) + MAC(6) + hw_ver(8) + sw_ver(16) [+ equipment_id(16)].
++    Ctc,
++    /// Compact 8-byte ONU serial (vendor(4) + serial(4)) for Huawei OLTs that
++    /// validate only the 8-byte serial prefix in leaf 0x0001.
++    Short8,
++    /// Huawei 54-byte CTC identity block (SN(8) + MAC(6) + HW(6) + SW(13) + region(14)).
++    Huawei,
++}
++
++impl OnuSnFormat {
++    pub fn from_option(value: Option<&str>, default: Self) -> Self {
++        match value.map(str::trim) {
++            Some("ctc" | "standard") => Self::Ctc,
++            Some("short8" | "serial" | "8byte") => Self::Short8,
++            Some("huawei" | "huawei54") => Self::Huawei,
++            _ => default,
++        }
++    }
++}
++
+ #[derive(Clone, Debug)]
+ pub struct OamConfig {
+     pub operator: String,
+@@ -27,6 +50,8 @@ pub struct OamConfig {
+     pub auth_info: [u8; 10],
+     /// Optional raw 54-byte CTC identity block (c7/0001); overrides the fields above.
+     pub identity_block: Option<[u8; 54]>,
++    /// Wire format for CTC leaf 0xC7/0x0001 (ONU SN). Defaults to standard CTC 2.1/3.0.
++    pub onu_sn_format: OnuSnFormat,
+     /// Publish service_ready once CTC discovery is operational, even if the OLT
+     /// never performs LOID authentication (SN/MAC-only lines).
+     pub force_service_ready: bool,
+@@ -57,6 +82,7 @@ impl Default for OamConfig {
+             region_code: Vec::new(),
+             auth_info: [0; 10],
+             identity_block: None,
++            onu_sn_format: OnuSnFormat::Ctc,
+             force_service_ready: false,
+             huawei_compat: false,
+             active_serial_number: None,
+@@ -132,6 +158,8 @@ impl OamConfig {
+         {
+             config.huawei_compat = matches!(value, "1" | "true" | "yes" | "on");
+         }
++        config.onu_sn_format =
++            OnuSnFormat::from_option(section.option("onu_sn_format"), config.onu_sn_format);
+         config.loid_padding =
+             LoidPadding::from_option(section.option("loid_padding"), config.loid_padding);
+ 
+diff --git a/airoha-pon-daemons/src/src/oam/ctc.rs b/airoha-pon-daemons/src/src/oam/ctc.rs
+index dc4d4a3..5d94604 100644
+--- a/airoha-pon-daemons/src/src/oam/ctc.rs
++++ b/airoha-pon-daemons/src/src/oam/ctc.rs
+@@ -2,7 +2,7 @@
+ 
+ use std::collections::{BTreeMap, BTreeSet};
+ 
+-use super::config::{fixed_width, OamConfig};
++use super::config::{fixed_width, OamConfig, OnuSnFormat};
+ use crate::config::loid_field;
+ use crate::wire::{Reader, Writer};
+ 
+@@ -55,25 +55,45 @@ const MAX_VLAN_OBJECTS: usize = 32;
+ /// The Get Response and the control status share this function, so the LuCI
+ /// page reports the value really put on the wire: zero padding, the parent
+ /// interface MAC, and the CTC 3.0 extension decided at runtime.
+-pub fn onu_sn(config: &OamConfig, source_mac: [u8; 6], _selected_version: Option<u8>) -> Vec<u8> {
++pub fn onu_sn(config: &OamConfig, source_mac: [u8; 6], selected_version: Option<u8>) -> Vec<u8> {
+     if let Some(block) = config.identity_block.as_ref() {
+         return block.to_vec();
+     }
+-    if !config.huawei_compat {
+-        return config.onu_serial(source_mac).to_vec();
++    let effective_format = if config.huawei_compat && config.onu_sn_format == OnuSnFormat::Ctc {
++        OnuSnFormat::Huawei
++    } else {
++        config.onu_sn_format
++    };
++    match effective_format {
++        OnuSnFormat::Ctc => {
++            // Standard CTC 2.1 (38 bytes) / CTC 3.0 (54 bytes):
++            // vendor_id(4) + model(4) + MAC(6) + hw_ver(8) + sw_ver(16) [+ equipment_id(16)].
++            let mut value = fixed_width(&config.vendor_id, 4);
++            value.extend_from_slice(&fixed_width(&config.model, 4));
++            value.extend_from_slice(&source_mac);
++            value.extend_from_slice(&fixed_width(&config.hardware_version, 8));
++            value.extend_from_slice(&fixed_width(&config.software_version, 16));
++            if selected_version.unwrap_or(0) >= 0x30 {
++                value.extend_from_slice(&fixed_width(&config.equipment_id, 16));
++            }
++            value
++        }
++        OnuSnFormat::Short8 => config.onu_serial(source_mac).to_vec(),
++        OnuSnFormat::Huawei => {
++            // Huawei CTC OLTs expect the 54-byte identity block:
++            // SN(8) MAC(6) pad(2) HW(6) pad(3) SW(13) pad(2) region(14).
++            let mut value = Vec::with_capacity(54);
++            value.extend_from_slice(&config.onu_serial(source_mac));
++            value.extend_from_slice(&source_mac);
++            value.extend_from_slice(&[0, 0]);
++            value.extend_from_slice(&fixed_width(&config.hardware_version, 6));
++            value.extend_from_slice(&[0, 0, 0]);
++            value.extend_from_slice(&fixed_width(&config.software_version, 13));
++            value.extend_from_slice(&[0, 0]);
++            value.extend_from_slice(&fixed_width(&config.region_code, 14));
++            value
++        }
+     }
+-    // Huawei CTC OLTs expect the 54-byte identity block:
+-    // SN(8) MAC(6) pad(2) HW(6) pad(3) SW(13) pad(2) region(14).
+-    let mut value = Vec::with_capacity(54);
+-    value.extend_from_slice(&config.onu_serial(source_mac));
+-    value.extend_from_slice(&source_mac);
+-    value.extend_from_slice(&[0, 0]);
+-    value.extend_from_slice(&fixed_width(&config.hardware_version, 6));
+-    value.extend_from_slice(&[0, 0, 0]);
+-    value.extend_from_slice(&fixed_width(&config.software_version, 13));
+-    value.extend_from_slice(&[0, 0]);
+-    value.extend_from_slice(&fixed_width(&config.region_code, 14));
+-    value
+ }
+ 
+ #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+@@ -897,6 +917,29 @@ mod tests {
+         assert_eq!(session.snapshot().unsupported_requests, 0);
+     }
+ 
++    #[test]
++    fn ctc_onu_sn_defaults_to_standard_38_and_54_byte_blocks() {
++        let mut config = OamConfig::default();
++        config.vendor_id = b"FH".to_vec();
++        config.model = b"HG55".to_vec();
++        config.hardware_version = b"V1".to_vec();
++        config.software_version = b"SW1".to_vec();
++        config.equipment_id = b"EQ1".to_vec();
++        let mac = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
++
++        let sn_21 = onu_sn(&config, mac, Some(0x21));
++        assert_eq!(sn_21.len(), 38);
++        assert_eq!(&sn_21[..4], b"FH\x00\x00");
++        assert_eq!(&sn_21[8..14], &mac);
++
++        let sn_30 = onu_sn(&config, mac, Some(0x30));
++        assert_eq!(sn_30.len(), 54);
++        assert_eq!(&sn_30[38..42], b"EQ1\x00");
++
++        config.onu_sn_format = OnuSnFormat::Short8;
++        assert_eq!(onu_sn(&config, mac, Some(0x30)).len(), 8);
++    }
++
+     #[test]
+     fn onu_identity_block_is_54_bytes_and_uses_firmware_answer() {
+         let mut config = OamConfig::default();

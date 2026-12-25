@@ -20,8 +20,8 @@
 
 ## 当前行为
 
-- Wi-Fi 使用普通主机接收路径，保留原有 WED 发送配置。**CT/CU 禁止启用 98K NPU Wi-Fi RX**，即使手动设置 npu_enable=1 也在发布 DMA 地址前退出该路径。
-- 这是对 DMA 恢复、资源回收和重放校验契约不明确的隔离措施；没有宣称闭源 NPU 已被修复，也不保证原项目的吞吐数字。
+- Wi-Fi 使用普通主机接收路径，保留原有 WED 发送配置。**CT/CU 禁止启用 98K NPU Wi-Fi RX**，即使手动设置 `npu_enable=1`、`npu_intra_bss_offload=1` 或 `npu_fast_flag=1`，在 136 隔离补丁下也会被阻断在发布 DMA 地址之前。
+- 98K NPU 固件包采用原厂基础固件加构建期三重防护流水线（TDMA 长度防护、双核管线顺序与 fence、TDMA 入队串行锁）并强校验原厂/数据/输出 SHA256；该隔离与构建防护**仍待真机验收，不保证闭源 NPU 的全部运行语义**。
 - NPU mailbox 未确认完成后锁存故障，禁止复用同一缓冲区。故障需要重启检查，不能将迟到响应当成下一次请求完成。
 - PON 配置备份检查 UCI 语法、PON section 和 SHA256；空/无效配置不能覆盖备份。恢复失败返回错误，保存配置不等于 OLT 已上线。
 - IPTV 补丁仅控制组播/IGMP 端口学习，不将 FDB 第一项猜作业务网关，不保证解决所有运营商的 1302 错误。
@@ -58,7 +58,7 @@ python3 scripts/check-hg5585f.py --collect bin/targets/airoha/an7581
 收集脚本拒绝缺失、空文件及其他硬件的 ITB，并生成 sha256sums、build.config 和 source-manifest.json。
 校验值证明文件一致性，不证明适合你的设备或已经实机验证。
 
-所有 feeds 和额外主题来源均固定提交。PON 两个 feed 使用能完整应用继承补丁的基线，具体取舍见变更记录；
+所有 feeds 和额外主题来源均固定提交。PON 两个 feed 与 mt76 已同步至验证后的较新锁定基线，具体取舍见 [CHANGELOG.md](CHANGELOG.md)；
 更新锁定版本时必须重新检查补丁，冲突会中止构建。其他包版本沿用锁定 feed，不再用脚本任意替换版本及源码哈希。
 
 ## 配置保护与升级

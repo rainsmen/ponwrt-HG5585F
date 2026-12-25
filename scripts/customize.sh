@@ -28,9 +28,14 @@ if [ -f "./scripts/integrate-temperature.py" ]; then
 fi
 
 # Required patches must apply, or already be fully applied, to locked feeds.
-bash scripts/apply-required-patch.sh feeds/pon_drivers patches/01-pon-drivers-epon-laser-recovery.patch
-bash scripts/apply-required-patch.sh feeds/pon_userspace patches/02-pon-userspace-loid-padding-wire-view.patch
-bash scripts/apply-required-patch.sh feeds/pon_userspace patches/03-pon-userspace-iptv-bridge-mac-fix.patch
+bash scripts/apply-required-patch.sh feeds/pon_drivers \
+    patches/01-pon-drivers-epon-laser-recovery.patch \
+    patches/05-pon-drivers-xgpon-o5-ranging-ack-fix.patch
+bash scripts/apply-required-patch.sh feeds/pon_userspace \
+    patches/02-pon-userspace-loid-padding-wire-view.patch \
+    patches/03-pon-userspace-iptv-bridge-mac-fix.patch \
+    patches/06-pon-userspace-ctc-onu-sn-default.patch \
+    patches/07-pon-userspace-huawei-omci-me.patch
 ./scripts/feeds install -p pon_drivers -f
 ./scripts/feeds install -p pon_userspace -f
 

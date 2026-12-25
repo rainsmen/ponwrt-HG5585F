@@ -14,8 +14,11 @@ has passed hardware validation.
 ## Behavior
 
 - CT/CU use host Wi-Fi RX and retain WED TX configuration. NPU Wi-Fi RX is blocked
-  before publishing DMA addresses, even if npu_enable=1 is requested. This isolates
-  the unverified recovery/replay path; it does not repair or certify vendor firmware.
+  before publishing DMA addresses, and `npu_intra_bss_offload` / `npu_fast_flag`
+  remain quarantined off for HG5585F CT/CU. This isolates the unverified recovery/replay
+  path; the 98K NPU firmware package uses `pbs05` #140 stock firmware with a
+  verified three-guard build pipeline (`tdma_length_guard`, `pipeline_order`,
+  `tdma_enqueue_lock`), which still awaits on-device validation.
 - A mailbox transport failure quarantines its shared buffer until reboot.
 - PON backups validate UCI structure and SHA256, reject empty input, preserve the
   previous verified generation, and report copy/restart errors.
@@ -23,7 +26,9 @@ has passed hardware validation.
 - Basic diagnostics exclude credentials, logs and packet captures. Sensitive raw
   exports require a separate ACL and explicit confirmation. Network addresses still
   appear in basic bundles.
-- Feeds and external theme commits are locked; required patch conflicts stop builds.
+- Feeds and external theme commits are locked (including updated PON feeds and
+  `pbs05/mt76` on a Linux 6.18.67 / `pbs05` + OpenWrt 2026-12-23 core base; see
+  [CHANGELOG.md](CHANGELOG.md)); required patch conflicts stop builds.
 
 See the Chinese README for exact build commands. The collector requires exactly
 four nonempty images: CT/CU recovery and sysupgrade, plus checksums, configuration

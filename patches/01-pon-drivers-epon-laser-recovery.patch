@@ -1,77 +1,19 @@
-From 64fa3c905ff4bb648374206f559e014d8ae764a5 Mon Sep 17 00:00:00 2001
-From: NNdroid <99177648+NNdroid@users.noreply.github.com>
-Date: Wed, 11 Nov 2026 13:27:20 +0800
-Subject: [PATCH] airoha-xpon: recover a wedged EPON LLID epoch with a real
- line re-open
-
-Cold start on this hardware can leave the EPON MAC in an LLID epoch the OLT
-never grants upstream slots for: the line registers, misses every grant one
-second later and loops. Nothing inside the driver could repair that state.
-The only sequence measured to work is the userspace "ip link set down;
-sleep 1; up", which runs controller_stop() outside state_lock. A caller that
-already holds that lock deadlocks, because controller_stop() calls
-synchronize_irq() before taking it while the threaded handler owns it first.
-
-- Add a reopen worker that owns no lock the teardown needs and reproduces the
-  userspace sequence: rtnl_lock, dev_close, one second of discharge, then
-  dev_open. It takes rtnl first, the only lock order ndo_open/ndo_stop and the
-  rest of the driver use.
-- Track ownership across the close with reopen_holding. controller_stop()
-  clears stopping and the active mode, so without it a retry after a failed
-  open cannot tell a line the worker closed from one netifd took down. The
-  worker also retries itself, because link_work exits as soon as stopping is
-  set and would otherwise leave the line down for good.
-- Escalate: the first cycle after 5 s, later ones after 30 s, and the third
-  also reloads the provider firmware, the one step that brings a wedged
-  EN7572 back.
-- Ask for the reopen as soon as the burst gate has been dark for 5 s, instead
-  of waiting for three short-lived registrations to prove the same thing.
-
-Two findings from the first cold boot that this recovery exposed:
-
-- The EN7572 reports SYS_TX_READY 3.9 s after the gate opens and clears it
-  again before the 4 s capture, while the laser is still dark: the TX power
-  ADC read 0x0001 instead of the 0x466e of a lit burst. The MAC trusted that
-  sample, answered the Discovery Gate in that window and lost the LLID one
-  second later. Require eight consecutive 20 ms polls before publishing ready,
-  and restart that run on every gate transition.
-- Log the whole epoch so a future failure can be read from dmesg alone:
-  registration_epoch plus a reason on every reset, the MAC-start register
-  dump, each Register Request, every MPCP timeout snapshot with the rx/tx MPCP
-  counters, carrier transitions and OAM channel handovers. All of it is
-  dev_dbg, so it costs nothing until dynamic debug is enabled.
-
-Bump both package releases.
----
- airoha-pon-frontends/Makefile             |   2 +-
- airoha-pon-frontends/src/airoha-en7572.c  |  54 +++-
- airoha-xpon/Makefile                      |   2 +-
- airoha-xpon/src/airoha-xpon-diagnostics.c |  35 +-
- airoha-xpon/src/airoha-xpon-epon.c        | 371 +++++++++++++---------
- airoha-xpon/src/airoha-xpon-epon.h        |   6 +-
- airoha-xpon/src/airoha-xpon-main.c        | 239 +++++++++++++-
- airoha-xpon/src/airoha-xpon-oam.c         |   4 +
- airoha-xpon/src/airoha-xpon-private.h     |  70 +++-
- 9 files changed, 594 insertions(+), 189 deletions(-)
-
-diff --git a/airoha-pon-frontends/Makefile b/airoha-pon-frontends/Makefile
-index b6b28ce..823baec 100644
+diff --git a/'--exclude=.git' b/'--exclude=.git'
 --- a/airoha-pon-frontends/Makefile
 +++ b/airoha-pon-frontends/Makefile
-@@ -5,7 +5,7 @@ include $(TOPDIR)/rules.mk
+@@ -5,7 +5,7 @@
  include $(INCLUDE_DIR)/kernel.mk
  
  PKG_NAME:=airoha-pon-frontends
--PKG_RELEASE:=13
-+PKG_RELEASE:=14
+-PKG_RELEASE:=14
++PKG_RELEASE:=15
  PKG_LICENSE:=GPL-2.0-only
  
  include $(INCLUDE_DIR)/package.mk
-diff --git a/airoha-pon-frontends/src/airoha-en7572.c b/airoha-pon-frontends/src/airoha-en7572.c
-index db5f125..bf59429 100644
+diff --git a/'--exclude=.git' b/'--exclude=.git'
 --- a/airoha-pon-frontends/src/airoha-en7572.c
 +++ b/airoha-pon-frontends/src/airoha-en7572.c
-@@ -146,6 +146,8 @@ struct en7572 {
+@@ -146,6 +146,8 @@
  	struct delayed_work ready_work;
  	unsigned long gate_opened;
  	bool tx_ready_state;
@@ -80,7 +22,7 @@ index db5f125..bf59429 100644
  };
  
  static u8 en7572_bob_u8(struct en7572 *en, unsigned int base,
-@@ -683,6 +685,15 @@ static bool en7572_tx_ready(struct en7572 *en)
+@@ -683,6 +685,15 @@
  #define EN7572_READY_POLL_MS        20
  #define EN7572_READY_POLL_WINDOW_MS 8000
  #define EN7572_READY_POLL_IDLE_MS   1000
@@ -96,11 +38,10 @@ index db5f125..bf59429 100644
  
  static bool en7572_tx_ready_cached(struct airoha_pon_frontend *frontend)
  {
-@@ -691,16 +702,27 @@ static bool en7572_tx_ready_cached(struct airoha_pon_frontend *frontend)
- 	return READ_ONCE(en->tx_ready_state);
+@@ -692,15 +703,26 @@
  }
  
-+/*
+ /*
 + * Every gate transition restarts the run: a count left over from the previous
 + * burst would let the first sample of the next one publish ready on its own.
 + */
@@ -110,7 +51,7 @@ index db5f125..bf59429 100644
 +	WRITE_ONCE(en->tx_ready_state, false);
 +}
 +
- /*
++/*
   * Warm lines report ready within a few hundred milliseconds of the gate
 - * opening, cold ones need more than a second. Poll fast while the answer is
 - * still no so the MAC can answer the first capable Discovery Gate, then fall
@@ -127,7 +68,7 @@ index db5f125..bf59429 100644
  	bool ready;
  	unsigned int delay;
  	u32 sys = 0;
-@@ -715,7 +737,13 @@ static void en7572_ready_work(struct work_struct *work)
+@@ -715,7 +737,13 @@
  		return;
  	}
  
@@ -142,7 +83,7 @@ index db5f125..bf59429 100644
  	if (ready != READ_ONCE(en->tx_ready_state)) {
  		WRITE_ONCE(en->tx_ready_state, ready);
  		if (ready)
-@@ -724,8 +752,16 @@ static void en7572_ready_work(struct work_struct *work)
+@@ -724,8 +752,16 @@
  			         jiffies_to_msecs(jiffies - en->gate_opened));
  	}
  
@@ -159,7 +100,7 @@ index db5f125..bf59429 100644
  	else if (time_after(jiffies, en->gate_opened +
  	                                 msecs_to_jiffies(
  	                                         EN7572_READY_POLL_WINDOW_MS)))
-@@ -926,7 +962,7 @@ static int en7572_prepare(struct airoha_pon_frontend *frontend,
+@@ -926,7 +962,7 @@
  	mutex_lock(&en->lock);
  	en->prepared = false;
  	en->tx_gate_enabled = false;
@@ -168,7 +109,7 @@ index db5f125..bf59429 100644
  	cancel_delayed_work(&en->ready_work);
  
  	ret = en7572_update_bits(en, EN7572_BEN_CTRL, EN7572_BEN_MODE_MASK,
-@@ -1138,7 +1174,7 @@ static int en7572_set_tx_enable(struct airoha_pon_frontend *frontend,
+@@ -1138,7 +1174,7 @@
  			en->tx_gate_enabled = true;
  			/* A fresh gate starts dark until the analog path reports in. */
  			en->gate_opened = jiffies;
@@ -177,7 +118,7 @@ index db5f125..bf59429 100644
  			mod_delayed_work(system_wq, &en->ready_work, 0);
  			/* Sample the burst path while it is supposed to be alive. */
  			en->sample_shot = 0;
-@@ -1151,7 +1187,7 @@ static int en7572_set_tx_enable(struct airoha_pon_frontend *frontend,
+@@ -1151,7 +1187,7 @@
  		if (en->tx_disable)
  			gpiod_set_value_cansleep(en->tx_disable, 1);
  		en->tx_gate_enabled = false;
@@ -186,7 +127,7 @@ index db5f125..bf59429 100644
  		cancel_delayed_work(&en->ready_work);
  		ret = en7572_update_bits(en, EN7572_BEN_CTRL,
  		                         EN7572_BEN_MODE_MASK,
-@@ -1173,7 +1209,7 @@ static int en7572_unprepare(struct airoha_pon_frontend *frontend)
+@@ -1173,7 +1209,7 @@
  		gpiod_set_value_cansleep(en->tx_disable, 1);
  	en->tx_gate_enabled = false;
  	en->prepared = false;
@@ -195,7 +136,7 @@ index db5f125..bf59429 100644
  	cancel_delayed_work(&en->ready_work);
  	ret = en7572_update_bits(en, EN7572_BEN_CTRL, EN7572_BEN_MODE_MASK,
  	                         EN7572_BEN_MODE_OFF);
-@@ -1200,7 +1236,7 @@ static int en7572_reset(struct airoha_pon_frontend *frontend)
+@@ -1200,7 +1236,7 @@
  	mutex_lock(&en->lock);
  	en->prepared = false;
  	en->tx_gate_enabled = false;
@@ -204,24 +145,22 @@ index db5f125..bf59429 100644
  	cancel_delayed_work(&en->ready_work);
  	if (en->tx_disable)
  		gpiod_set_value_cansleep(en->tx_disable, 1);
-diff --git a/airoha-xpon/Makefile b/airoha-xpon/Makefile
-index e0ecc17..f34b34e 100644
+diff --git a/'--exclude=.git' b/'--exclude=.git'
 --- a/airoha-xpon/Makefile
 +++ b/airoha-xpon/Makefile
-@@ -6,7 +6,7 @@ include $(TOPDIR)/rules.mk
+@@ -6,7 +6,7 @@
  include $(INCLUDE_DIR)/kernel.mk
  
  PKG_NAME:=airoha-xpon
--PKG_RELEASE:=69
-+PKG_RELEASE:=71
+-PKG_RELEASE:=72
++PKG_RELEASE:=73
  PKG_LICENSE:=GPL-2.0-only
  
  include $(INCLUDE_DIR)/package.mk
-diff --git a/airoha-xpon/src/airoha-xpon-diagnostics.c b/airoha-xpon/src/airoha-xpon-diagnostics.c
-index 6f99501..826f6e8 100644
+diff --git a/'--exclude=.git' b/'--exclude=.git'
 --- a/airoha-xpon/src/airoha-xpon-diagnostics.c
 +++ b/airoha-xpon/src/airoha-xpon-diagnostics.c
-@@ -607,7 +607,9 @@ static int pon_registration_debug_show(struct seq_file *m, void *unused)
+@@ -611,7 +611,9 @@
  			"sync_losses: %u\n"
  			"recoveries: %u\n"
  			"full_reinitializations: %u\n"
@@ -232,7 +171,7 @@ index 6f99501..826f6e8 100644
  			"registered_lifetime_ms: %u\n"
  			"last_registration_lifetime_ms: %u\n"
  			"last_register_status: 0x%08x\n",
-@@ -621,7 +623,8 @@ static int pon_registration_debug_show(struct seq_file *m, void *unused)
+@@ -625,7 +627,8 @@
  			xpon->epon.mpcp_timeout_count,
  			xpon->epon.sync_loss_count, xpon->epon.recovery_count,
  			xpon->epon.full_reinit_count,
@@ -242,7 +181,7 @@ index 6f99501..826f6e8 100644
  			xpon->epon.registered_since ?
  				jiffies_to_msecs(jiffies -
  		                                 xpon->epon.registered_since) :
-@@ -650,11 +653,12 @@ static int pon_registration_debug_show(struct seq_file *m, void *unused)
+@@ -654,11 +657,12 @@
  DEFINE_SHOW_ATTRIBUTE(pon_registration_debug);
  
  /*
@@ -259,7 +198,7 @@ index 6f99501..826f6e8 100644
   */
  static ssize_t pon_recover_tx_write(struct file *file,
                                      const char __user *user_buf, size_t count,
-@@ -669,14 +673,21 @@ static ssize_t pon_recover_tx_write(struct file *file,
+@@ -673,14 +677,21 @@
  		return -EFAULT;
  	input[count] = '\0';
  
@@ -287,8 +226,7 @@ index 6f99501..826f6e8 100644
  	return count;
  }
  
-diff --git a/airoha-xpon/src/airoha-xpon-epon.c b/airoha-xpon/src/airoha-xpon-epon.c
-index 27d39db..9d70b91 100644
+diff --git a/'--exclude=.git' b/'--exclude=.git'
 --- a/airoha-xpon/src/airoha-xpon-epon.c
 +++ b/airoha-xpon/src/airoha-xpon-epon.c
 @@ -166,20 +166,13 @@
@@ -316,7 +254,7 @@ index 27d39db..9d70b91 100644
  /* The standard MAC path starts at 0x20; OLT values are capped at 0x5f. */
  #define AIROHA_EPON_SYNC_TIME_DEFAULT    0x20
  #define AIROHA_EPON_SYNC_TIME_MAX        0x5f
-@@ -327,8 +320,12 @@ void airoha_xpon_epon_debug_mac(struct airoha_xpon *xpon, struct seq_file *m)
+@@ -327,8 +320,12 @@
  	           "registered_timeout_streak: %u\n"
  	           "unanswered_requests: %u\n"
  	           "ever_registered: %u\n"
@@ -331,7 +269,7 @@ index 27d39db..9d70b91 100644
  	           airoha_epon_read(xpon, AIROHA_EPON_INT_STATUS),
  	           airoha_epon_read(xpon, AIROHA_EPON_INT_ENABLE),
  	           airoha_epon_read(xpon, AIROHA_EPON_INT_STATUS2),
-@@ -345,8 +342,11 @@ void airoha_xpon_epon_debug_mac(struct airoha_xpon *xpon, struct seq_file *m)
+@@ -345,8 +342,11 @@
  	           xpon->epon.registered_timeout_streak,
  	           READ_ONCE(xpon->epon.requests_since_message),
  	           xpon->epon.ever_registered,
@@ -345,7 +283,7 @@ index 27d39db..9d70b91 100644
  }
  
  static void airoha_xpon_epon_set_discovery_state(struct airoha_xpon *xpon,
-@@ -395,13 +395,29 @@ static int airoha_xpon_epon_program_mac(struct airoha_xpon *xpon)
+@@ -395,13 +395,29 @@
  	return airoha_xpon_epon_wait_mac_table(xpon);
  }
  
@@ -378,7 +316,7 @@ index 27d39db..9d70b91 100644
  	airoha_xpon_oam_set_link(xpon->oam, false, 0, 0);
  	airoha_xpon_set_data_path_link(xpon, false);
  	airoha_eth_pon_configure_epon(xpon->pon_netdev, 0, false);
-@@ -424,7 +440,7 @@ static void airoha_xpon_epon_reset_registration(struct airoha_xpon *xpon)
+@@ -424,7 +440,7 @@
  
  static void airoha_xpon_epon_enter_denied(struct airoha_xpon *xpon)
  {
@@ -387,16 +325,16 @@ index 27d39db..9d70b91 100644
  	xpon->epon.mpcp_state = AIROHA_EPON_MPCP_DENIED;
  	xpon->epon.denied_until =
  		jiffies + msecs_to_jiffies(AIROHA_EPON_NACK_SILENT_MS);
-@@ -523,7 +539,7 @@ static int airoha_xpon_epon_start_mac(struct airoha_xpon *xpon)
+@@ -549,7 +565,7 @@
  	if (ret)
  		return ret;
  	xpon->epon.channel = 0;
 -	airoha_xpon_epon_reset_registration(xpon);
 +	airoha_xpon_epon_reset_registration(xpon, "mac-start");
  	/* MPCP grants control BEN while the MAC is in burst mode. */
- 	ret = airoha_pon_frontend_set_tx_enable(xpon->frontend, true);
+ 	ret = airoha_xpon_epon_arm_tx(xpon);
  	if (ret)
-@@ -535,6 +551,18 @@ static int airoha_xpon_epon_start_mac(struct airoha_xpon *xpon)
+@@ -561,6 +577,18 @@
  	                  AIROHA_EPON_INT_LINE_MASK);
  	xpon->mac_initialized = true;
  
@@ -415,7 +353,7 @@ index 27d39db..9d70b91 100644
  	dev_info(xpon->dev,
  	         "%s MAC started; LLID0 is waiting for a Discovery Gate\n",
  	         airoha_xpon_mode_name(xpon->active_mode));
-@@ -633,6 +661,10 @@ int airoha_xpon_epon_start_rx(struct airoha_xpon *xpon)
+@@ -659,6 +687,10 @@
  
  void airoha_xpon_epon_stop_rx(struct airoha_xpon *xpon)
  {
@@ -426,7 +364,7 @@ index 27d39db..9d70b91 100644
  	airoha_pon_frontend_set_tx_enable(xpon->frontend, false);
  	xpon->tx_armed = false;
  	airoha_epon_write(xpon, AIROHA_EPON_INT_ENABLE, 0);
-@@ -648,7 +680,7 @@ void airoha_xpon_epon_stop_rx(struct airoha_xpon *xpon)
+@@ -674,7 +706,7 @@
  	regmap_set_bits(xpon->scu, AIROHA_SCU_SSR3,
  	                AIROHA_SCU_EPON_LOGIC_RESET);
  	airoha_pcs_pon_stop_rx(xpon->pcs);
@@ -435,7 +373,7 @@ index 27d39db..9d70b91 100644
  	xpon->epon.pcs_synced = false;
  	xpon->epon.sync_loss_since = 0;
  	xpon->mac_initialized = false;
-@@ -680,6 +712,7 @@ bool airoha_xpon_epon_los(struct airoha_xpon *xpon)
+@@ -706,6 +738,7 @@
  
  static void airoha_xpon_epon_apply_sync_time(struct airoha_xpon *xpon)
  {
@@ -443,7 +381,7 @@ index 27d39db..9d70b91 100644
  	u16 observed, effective;
  
  	/*
-@@ -698,6 +731,12 @@ static void airoha_xpon_epon_apply_sync_time(struct airoha_xpon *xpon)
+@@ -724,6 +757,12 @@
  	airoha_epon_write(xpon, AIROHA_EPON_TRX_ADJUST_TIME1,
  	                  AIROHA_EPON_TX_STAMP_ADJUST_BASE +
  	                          ((u32)effective << 16));
@@ -456,7 +394,7 @@ index 27d39db..9d70b91 100644
  }
  
  static void
-@@ -716,6 +755,22 @@ airoha_xpon_epon_send_register_request_fast(struct airoha_xpon *xpon)
+@@ -742,6 +781,22 @@
  
  	airoha_xpon_epon_apply_sync_time(xpon);
  
@@ -479,7 +417,7 @@ index 27d39db..9d70b91 100644
  	airoha_xpon_epon_set_discovery_state(xpon,
  	                                     AIROHA_EPON_STATE_REGISTERING);
  	command = FIELD_PREP(AIROHA_EPON_DISCOVERY_LLID, 0) |
-@@ -742,11 +797,16 @@ static void airoha_xpon_epon_handle_register(struct airoha_xpon *xpon)
+@@ -768,11 +823,16 @@
  	xpon->epon.register_message_count++;
  	/* Any MPCP message proves the burst reached the OLT. */
  	WRITE_ONCE(xpon->epon.requests_since_message, 0);
@@ -497,7 +435,7 @@ index 27d39db..9d70b91 100644
  		return;
  	}
  	if (flag == AIROHA_EPON_REGISTER_NACK) {
-@@ -791,7 +851,10 @@ static void airoha_xpon_epon_complete_registration(struct airoha_xpon *xpon)
+@@ -817,7 +877,10 @@
  	                                    xpon->epon.channel, true);
  	if (ret) {
  		xpon->last_start_error = ret;
@@ -509,7 +447,7 @@ index 27d39db..9d70b91 100644
  		return;
  	}
  
-@@ -802,10 +865,25 @@ static void airoha_xpon_epon_complete_registration(struct airoha_xpon *xpon)
+@@ -828,10 +891,25 @@
  	xpon->epon.registered_since = jiffies;
  	xpon->data_path.configured = true;
  	xpon->lifecycle = AIROHA_XPON_OPERATIONAL;
@@ -535,11 +473,10 @@ index 27d39db..9d70b91 100644
  	dev_info(xpon->dev, "EPON LLID0 registered: LLID=0x%04x\n",
  	         xpon->epon.llid);
  }
-@@ -928,6 +1006,24 @@ irqreturn_t airoha_xpon_epon_irq(struct airoha_xpon *xpon)
- 		airoha_xpon_epon_complete_registration(xpon);
+@@ -955,6 +1033,24 @@
  	if (events & AIROHA_EPON_INT_MPCP_TIMEOUT) {
  		xpon->epon.mpcp_timeout_count++;
-+		/*
+ 		/*
 +		 * The hardware watchdog fires one second after the last grant the
 +		 * MAC accepted. Everything below reads this snapshot to tell a
 +		 * slow OLT apart from a MAC that will never be granted again.
@@ -557,10 +494,11 @@ index 27d39db..9d70b91 100644
 +			airoha_epon_read(xpon, AIROHA_EPON_INT_STATUS),
 +			airoha_epon_read(xpon, AIROHA_EPON_RX_MPCP_COUNT),
 +			airoha_epon_read(xpon, AIROHA_EPON_TX_MPCP_COUNT));
- 		/*
++		/*
  		 * Timeouts outside the registered state belong to normal discovery
  		 * and must not escalate; a registered MAC has a grant every period.
-@@ -941,12 +1037,12 @@ irqreturn_t airoha_xpon_epon_irq(struct airoha_xpon *xpon)
+ 		 */
+@@ -967,12 +1063,12 @@
  			                     xpon->epon.registered_since) >
  			    AIROHA_EPON_TX_WEDGE_EPOCH_MS) {
  				xpon->epon.registered_timeout_streak = 0;
@@ -575,7 +513,7 @@ index 27d39db..9d70b91 100644
  				mod_delayed_work(system_wq, &xpon->link_work, 0);
  			}
  		} else {
-@@ -956,9 +1052,8 @@ irqreturn_t airoha_xpon_epon_irq(struct airoha_xpon *xpon)
+@@ -982,9 +1078,8 @@
  			 * first grants, and the MAC then latches its discovery state
  			 * machine: every later Gate is ignored and the 1 s timeout
  			 * merely repeats. Silence across several answered Gates is the
@@ -587,7 +525,7 @@ index 27d39db..9d70b91 100644
  			 */
  			if (xpon->epon.mpcp_state != AIROHA_EPON_MPCP_DENIED &&
  			    READ_ONCE(xpon->epon.requests_since_message) >=
-@@ -968,9 +1063,9 @@ irqreturn_t airoha_xpon_epon_irq(struct airoha_xpon *xpon)
+@@ -994,9 +1089,9 @@
  
  				WRITE_ONCE(xpon->epon.requests_since_message, 0);
  				dev_warn(xpon->dev,
@@ -599,7 +537,7 @@ index 27d39db..9d70b91 100644
  				mod_delayed_work(system_wq, &xpon->link_work, 0);
  			}
  		}
-@@ -979,7 +1074,7 @@ irqreturn_t airoha_xpon_epon_irq(struct airoha_xpon *xpon)
+@@ -1005,7 +1100,7 @@
  			"EPON MPCP timeout: state=%u llid_valid=%u\n",
  			xpon->epon.mpcp_state, xpon->epon.llid_valid);
  		airoha_xpon_epon_send_deregister(xpon);
@@ -608,7 +546,7 @@ index 27d39db..9d70b91 100644
  	}
  out_unlock:
  	mutex_unlock(&xpon->state_lock);
-@@ -1055,132 +1150,114 @@ irqreturn_t airoha_xpon_epon_phy_irq(struct airoha_xpon *xpon)
+@@ -1081,132 +1176,114 @@
  	return IRQ_HANDLED;
  }
  
@@ -677,8 +615,6 @@ index 27d39db..9d70b91 100644
 -	         airoha_epon_read(xpon, AIROHA_EPON_RX_MPCP_COUNT),
 -	         airoha_epon_read(xpon, AIROHA_EPON_RX_OAM_COUNT),
 -	         diagnostics.tx_bias, diagnostics.tx_power);
--
--	airoha_xpon_epon_stop_rx(xpon);
 +	/* Keep the flag set across the cooldown so the request is not dropped. */
 +	if (time_before(jiffies, xpon->epon.reopen_after))
 +		*delay = xpon->epon.reopen_after - jiffies;
@@ -687,6 +623,7 @@ index 27d39db..9d70b91 100644
 +	return true;
 +}
  
+-	airoha_xpon_epon_stop_rx(xpon);
 +/*
 + * Called with state_lock held, right before the worker takes the line down:
 + * consumes the request, bumps the attempt counters and decides whether this
@@ -701,7 +638,7 @@ index 27d39db..9d70b91 100644
 +{
 +	if (!xpon->epon.reopen_pending)
 +		return false;
-+
+ 
 +	if (!xpon->epon.reopen_holding &&
 +	    (xpon->stopping || !xpon->active_mode_valid ||
 +	     !airoha_xpon_mode_is_epon(xpon->active_mode)))
@@ -836,7 +773,7 @@ index 27d39db..9d70b91 100644
  }
  
  int airoha_xpon_epon_advance(struct airoha_xpon *xpon, u32 phy_events,
-@@ -1196,7 +1273,7 @@ int airoha_xpon_epon_advance(struct airoha_xpon *xpon, u32 phy_events,
+@@ -1222,7 +1299,7 @@
  			return 0;
  		dev_info(xpon->dev,
  		         "EPON registration deny interval expired\n");
@@ -845,7 +782,7 @@ index 27d39db..9d70b91 100644
  	}
  
  	if (synced) {
-@@ -1235,6 +1312,10 @@ int airoha_xpon_epon_advance(struct airoha_xpon *xpon, u32 phy_events,
+@@ -1261,6 +1338,10 @@
  	airoha_xpon_epon_stop_rx(xpon);
  	xpon->epon.recovery_count++;
  	full_reinit = xpon->epon.recovery_count % 5 == 0;
@@ -856,11 +793,10 @@ index 27d39db..9d70b91 100644
  	if (full_reinit) {
  		xpon->pcs_profile_valid = false;
  		xpon->epon.full_reinit_count++;
-diff --git a/airoha-xpon/src/airoha-xpon-epon.h b/airoha-xpon/src/airoha-xpon-epon.h
-index 48bf280..8af00b0 100644
+diff --git a/'--exclude=.git' b/'--exclude=.git'
 --- a/airoha-xpon/src/airoha-xpon-epon.h
 +++ b/airoha-xpon/src/airoha-xpon-epon.h
-@@ -20,7 +20,11 @@ void airoha_xpon_epon_debug_pcs(struct airoha_xpon *xpon, struct seq_file *m);
+@@ -20,7 +20,11 @@
  void airoha_xpon_epon_debug_mac(struct airoha_xpon *xpon, struct seq_file *m);
  int airoha_xpon_epon_advance(struct airoha_xpon *xpon, u32 phy_events,
                               unsigned long *delay);
@@ -873,8 +809,7 @@ index 48bf280..8af00b0 100644
  irqreturn_t airoha_xpon_epon_irq_fast(struct airoha_xpon *xpon);
  irqreturn_t airoha_xpon_epon_irq(struct airoha_xpon *xpon);
  irqreturn_t airoha_xpon_epon_phy_irq(struct airoha_xpon *xpon);
-diff --git a/airoha-xpon/src/airoha-xpon-main.c b/airoha-xpon/src/airoha-xpon-main.c
-index f42644d..dc233da 100644
+diff --git a/'--exclude=.git' b/'--exclude=.git'
 --- a/airoha-xpon/src/airoha-xpon-main.c
 +++ b/airoha-xpon/src/airoha-xpon-main.c
 @@ -3,6 +3,7 @@
@@ -902,7 +837,7 @@ index f42644d..dc233da 100644
  void airoha_xpon_set_data_path_link(struct airoha_xpon *xpon, bool ready)
  {
  	/*
-@@ -33,6 +44,9 @@ void airoha_xpon_set_data_path_link(struct airoha_xpon *xpon, bool ready)
+@@ -33,6 +44,9 @@
  	 * queue readiness together after GEM/T-CONT or LLID/channel metadata is
  	 * installed, so VLAN upper devices observe a complete path.
  	 */
@@ -912,7 +847,7 @@ index f42644d..dc233da 100644
  	if (ready) {
  		netif_carrier_on(xpon->pon_netdev);
  		netif_tx_wake_all_queues(xpon->pon_netdev);
-@@ -156,6 +170,8 @@ static void airoha_xpon_start_work(struct work_struct *work)
+@@ -156,6 +170,8 @@
  		goto out_unlock;
  
  	xpon->last_start_error = 0;
@@ -921,7 +856,7 @@ index f42644d..dc233da 100644
  	ret = airoha_xpon_prepare_frontend_locked(xpon);
  	if (ret) {
  		xpon->last_start_error = ret;
-@@ -174,6 +190,9 @@ static void airoha_xpon_start_work(struct work_struct *work)
+@@ -174,6 +190,9 @@
  			        ret);
  		} else if (!xpon->stopping) {
  			start_monitor = true;
@@ -931,7 +866,7 @@ index f42644d..dc233da 100644
  		}
  	}
  
-@@ -194,6 +213,9 @@ static int airoha_xpon_controller_start(void *priv)
+@@ -194,6 +213,9 @@
  	 */
  	mutex_lock(&xpon->state_lock);
  	if (xpon->lifecycle != AIROHA_XPON_STOPPED) {
@@ -941,7 +876,7 @@ index f42644d..dc233da 100644
  		ret = -EBUSY;
  		goto out_unlock;
  	}
-@@ -205,9 +227,16 @@ static int airoha_xpon_controller_start(void *priv)
+@@ -205,9 +227,16 @@
  		xpon->last_start_error = ret;
  		goto out_unlock;
  	}
@@ -958,7 +893,7 @@ index f42644d..dc233da 100644
  	xpon->identity.active_identity = xpon->identity.pending_identity;
  	xpon->last_start_error = 0;
  	atomic_set(&xpon->phy_events, 0);
-@@ -232,6 +261,17 @@ static void airoha_xpon_controller_stop(void *priv)
+@@ -232,6 +261,17 @@
  	bool epon = READ_ONCE(xpon->active_mode_valid) &&
  	            airoha_xpon_mode_is_epon(READ_ONCE(xpon->active_mode));
  
@@ -976,7 +911,7 @@ index f42644d..dc233da 100644
  	/* The stopping gate closes asynchronous entry and upstream bursts. */
  	WRITE_ONCE(xpon->stopping, true);
  	atomic_set(&xpon->mac_restart_pending, 0);
-@@ -278,6 +318,7 @@ static void airoha_xpon_controller_stop(void *priv)
+@@ -278,6 +318,7 @@
  	xpon->lifecycle = AIROHA_XPON_STOPPED;
  	xpon->active_mode_valid = false;
  	airoha_xpon_leds_update(xpon);
@@ -984,7 +919,7 @@ index f42644d..dc233da 100644
  	mutex_unlock(&xpon->state_lock);
  }
  
-@@ -407,14 +448,151 @@ static void airoha_xpon_advance_rx_locked(struct airoha_xpon *xpon,
+@@ -407,14 +448,151 @@
  	}
  }
  
@@ -1137,7 +1072,7 @@ index f42644d..dc233da 100644
  	int ret;
  
  	/* Provider sampling may sleep and runs outside state_lock. */
-@@ -445,13 +623,40 @@ static void airoha_xpon_link_work(struct work_struct *work)
+@@ -445,13 +623,40 @@
  	airoha_xpon_leds_update(xpon);
  
  	/*
@@ -1182,9 +1117,9 @@ index f42644d..dc233da 100644
 +	    READ_ONCE(auto_reopen))
 +		reopen = airoha_xpon_epon_request_reopen(xpon, &reopen_delay);
  
- 	/* IRQ queues Deactivate; link_work commits the plain MAC reset under state_lock. */
  	if (!airoha_xpon_mode_is_epon(xpon->active_mode)) {
-@@ -473,6 +678,12 @@ static void airoha_xpon_link_work(struct work_struct *work)
+ 		int restart = atomic_xchg(&xpon->mac_restart_pending, 0);
+@@ -475,6 +680,12 @@
  	mutex_unlock(&xpon->state_lock);
  	if (requeue)
  		schedule_delayed_work(&xpon->link_work, delay);
@@ -1197,7 +1132,7 @@ index f42644d..dc233da 100644
  	return;
  
  out_no_requeue:
-@@ -593,6 +804,7 @@ static int airoha_xpon_probe(struct platform_device *pdev)
+@@ -595,6 +806,7 @@
  	INIT_LIST_HEAD(&xpon->netlink_node);
  	INIT_WORK(&xpon->start_work, airoha_xpon_start_work);
  	INIT_DELAYED_WORK(&xpon->link_work, airoha_xpon_link_work);
@@ -1205,7 +1140,7 @@ index f42644d..dc233da 100644
  	atomic_set(&xpon->phy_events, 0);
  	atomic_set(&xpon->mac_restart_pending, 0);
  	atomic_set(&xpon->tx_resync_pending, 0);
-@@ -746,9 +958,20 @@ static void airoha_xpon_remove(struct platform_device *pdev)
+@@ -748,9 +960,20 @@
  {
  	struct airoha_xpon *xpon = platform_get_drvdata(pdev);
  
@@ -1227,11 +1162,10 @@ index f42644d..dc233da 100644
  	airoha_eth_pon_unregister_controller(xpon->pon_netdev, xpon);
  	airoha_xpon_controller_stop(xpon);
  }
-diff --git a/airoha-xpon/src/airoha-xpon-oam.c b/airoha-xpon/src/airoha-xpon-oam.c
-index cf9926a..e78583f 100644
+diff --git a/'--exclude=.git' b/'--exclude=.git'
 --- a/airoha-xpon/src/airoha-xpon-oam.c
 +++ b/airoha-xpon/src/airoha-xpon-oam.c
-@@ -150,6 +150,10 @@ void airoha_xpon_oam_set_link(struct airoha_xpon_oam *oam, bool ready, u16 llid,
+@@ -150,6 +150,10 @@
  		context |= AIROHA_OAM_CTX_READY;
  	WRITE_ONCE(oam->tx_context, context);
  
@@ -1242,11 +1176,10 @@ index cf9926a..e78583f 100644
  	if (!ready) {
  		netif_carrier_off(oam->netdev);
  		netif_tx_disable(oam->netdev);
-diff --git a/airoha-xpon/src/airoha-xpon-private.h b/airoha-xpon/src/airoha-xpon-private.h
-index d2bf22a..979ea35 100644
+diff --git a/'--exclude=.git' b/'--exclude=.git'
 --- a/airoha-xpon/src/airoha-xpon-private.h
 +++ b/airoha-xpon/src/airoha-xpon-private.h
-@@ -103,22 +103,32 @@ struct airoha_xpon_epon {
+@@ -103,22 +103,32 @@
  	unsigned int sync_loss_count;
  	unsigned int recovery_count;
  	unsigned int full_reinit_count;
@@ -1291,7 +1224,7 @@ index d2bf22a..979ea35 100644
  	unsigned long registered_since;
  	unsigned long last_registration_lifetime;
  	unsigned int mac_error_count;
-@@ -277,6 +287,8 @@ struct airoha_xpon {
+@@ -282,6 +292,8 @@
  	struct mutex ploam_lock;
  	struct work_struct start_work;
  	struct delayed_work link_work;
@@ -1300,7 +1233,7 @@ index d2bf22a..979ea35 100644
  	struct list_head netlink_node;
  	enum airoha_xpon_mode configured_mode;
  	enum airoha_xpon_mode active_mode;
-@@ -308,6 +320,8 @@ struct airoha_xpon {
+@@ -315,6 +327,8 @@
  	bool service_ready;
  	bool stopping;
  	bool active_mode_valid;
@@ -1309,7 +1242,7 @@ index d2bf22a..979ea35 100644
  };
  
  /*
-@@ -316,6 +330,9 @@ struct airoha_xpon {
+@@ -323,6 +337,9 @@
   * command port. Nested acquisition follows state_lock -> ploam_lock.
   * IRQ publishes events atomically for link_work to consume under state_lock.
   * stopping closes asynchronous entry before IRQ and work synchronization.
@@ -1319,7 +1252,7 @@ index d2bf22a..979ea35 100644
   */
  
  #define AIROHA_XGPON_PLOAMD_MAX_DRAIN    20
-@@ -328,6 +345,35 @@ struct airoha_xpon {
+@@ -335,6 +352,35 @@
   * Every fifth recovery from attempt 2 also resets SCU; others reset PMA.
   */
  #define AIROHA_XPON_FULL_REINIT_PERIOD 5
@@ -1353,5 +1286,5 @@ index d2bf22a..979ea35 100644
 + */
 +#define AIROHA_XPON_TX_DARK_MS          5000
  
+ 
  static inline u32 airoha_xgpon_read(struct airoha_xpon *xpon, u32 reg)
- {
